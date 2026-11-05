@@ -223,4 +223,40 @@ class MetadataForwardingPlayerTest {
         assertNull(metadata.recordingYear)
         assertNull(metadata.trackNumber)
     }
+
+    // =========================================================================
+    // Stream format on the subtitle (Android Auto's second line)
+    // =========================================================================
+
+    @Test
+    fun setStreamFormatLabel_appendsTheFormatToTheSubtitle() {
+        forwardingPlayer.updateMetadata(title = "Song", artist = "Artist", album = "Album")
+        forwardingPlayer.setStreamFormatLabel("FLAC 24-bit / 48 kHz")
+
+        assertEquals("Artist - Album - FLAC 24-bit / 48 kHz", forwardingPlayer.mediaMetadata.subtitle.toString())
+        // Title and artist, which the notification and lock screen show, are untouched
+        assertEquals("Song", forwardingPlayer.mediaMetadata.title.toString())
+        assertEquals("Artist", forwardingPlayer.mediaMetadata.artist.toString())
+    }
+
+    @Test
+    fun setStreamFormatLabel_null_leavesTheFormatOff() {
+        forwardingPlayer.updateMetadata(title = "Song", artist = "Artist", album = "Album")
+        forwardingPlayer.setStreamFormatLabel("FLAC 24-bit / 48 kHz")
+        forwardingPlayer.setStreamFormatLabel(null)
+
+        assertEquals("Artist - Album", forwardingPlayer.mediaMetadata.subtitle.toString())
+    }
+
+    @Test
+    fun setStreamFormatLabel_notifiesListenersOnlyWhenItChanges() {
+        val listener = mockk<Player.Listener>(relaxed = true)
+        forwardingPlayer.updateMetadata(title = "Song", artist = "Artist", album = null)
+        forwardingPlayer.addListener(listener)
+
+        forwardingPlayer.setStreamFormatLabel("Opus 16-bit / 48 kHz")
+        forwardingPlayer.setStreamFormatLabel("Opus 16-bit / 48 kHz")
+
+        verify(exactly = 1) { listener.onMediaMetadataChanged(any()) }
+    }
 }

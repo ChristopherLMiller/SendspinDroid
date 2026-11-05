@@ -2,6 +2,7 @@ package com.sendspindroid.playback
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -70,6 +71,14 @@ class MetadataForwardingPlayer(
     @Volatile
     private var currentTrackNumber: Int? = null
 
+    // Whether the artwork is the stand-in for a track that has none
+    @Volatile
+    private var currentArtworkIsFallback = false
+
+    // The stream's format as shown, "FLAC 24-bit / 48 kHz", or null to show none
+    @Volatile
+    private var currentFormatLabel: String? = null
+
     // Cached MediaMetadata object (rebuilt when metadata changes)
     @Volatile
     private var cachedMetadata: MediaMetadata = MediaMetadata.EMPTY
@@ -95,6 +104,9 @@ class MetadataForwardingPlayer(
      * @param albumArtist Album artist (null or empty = none)
      * @param year Release year (null = none)
      * @param trackNumber Track number on the album (null = none)
+     * @param artworkIsFallback [artwork] is the stand-in for a track that has
+     *   none: marked in the metadata's extras ([EXTRA_ARTWORK_FALLBACK]), so
+     *   the app can show its own placeholder in its place
      *
      * Unlike the fields above, [albumArtist], [year] and [trackNumber] replace
      * the previous values on every call, so a caller that leaves them out
@@ -110,7 +122,8 @@ class MetadataForwardingPlayer(
         clearArtwork: Boolean = false,
         albumArtist: String? = null,
         year: Int? = null,
-        trackNumber: Int? = null
+        trackNumber: Int? = null,
+        artworkIsFallback: Boolean = false
     ) {
         // null = preserve, empty = clear, value = update
         if (title != null) {
@@ -121,9 +134,6 @@ class MetadataForwardingPlayer(
         }
         if (album != null) {
             currentAlbum = album.ifEmpty { null }
-        }
-        if (artworkUri != null) {
-            currentArtworkUri = if (artworkUri.toString().isEmpty()) null else artworkUri
         }
         currentAlbumArtist = albumArtist?.ifEmpty { null }
         currentYear = year
@@ -143,6 +153,11 @@ class MetadataForwardingPlayer(
             currentArtworkUri = null
             currentArtworkContentUri = null
         }
+        // After the clear, so a clear of the image keeps a URL given with it
+        if (artworkUri != null) {
+            currentArtworkUri = if (artworkUri.toString().isEmpty()) null else artworkUri
+        }
+        currentArtworkIsFallback = artworkIsFallback && currentArtworkData != null
 
         // Rebuild cached metadata
         rebuildMetadata()
@@ -155,17 +170,31 @@ class MetadataForwardingPlayer(
     }
 
     /**
+     * Shows the stream's format after the artist and album on the subtitle,
+     * the second line of Android Auto's Now Playing, or no format for null.
+     * The title and artist are left alone, so the notification and the lock
+     * screen, which show those, are not changed.
+     */
+    fun setStreamFormatLabel(label: String?) {
+        if (label == currentFormatLabel) return
+        currentFormatLabel = label
+        rebuildMetadata()
+        // Only while there is a track: getMediaMetadata shows nothing of ours without one
+        if (currentTitle == null && currentArtist == null) return
+        listeners.forEach { listener ->
+            listener.onMediaMetadataChanged(cachedMetadata)
+        }
+    }
+
+    /**
      * Rebuilds the cached MediaMetadata from current values.
      */
     private fun rebuildMetadata() {
-        // Build subtitle for Android Auto's DISPLAY_SUBTITLE (e.g. "Artist - Album")
-        val subtitle = buildString {
-            currentArtist?.let { append(it) }
-            currentAlbum?.let {
-                if (isNotEmpty()) append(" - ")
-                append(it)
-            }
-        }.ifEmpty { null }
+        // Build subtitle for Android Auto's DISPLAY_SUBTITLE
+        // (e.g. "Artist - Album - FLAC 24-bit / 48 kHz")
+        val subtitle = listOfNotNull(currentArtist, currentAlbum, currentFormatLabel)
+            .joinToString(" - ")
+            .ifEmpty { null }
 
         cachedMetadata = MediaMetadata.Builder()
             .setTitle(currentTitle)
@@ -189,6 +218,9 @@ class MetadataForwardingPlayer(
                 // the served copy of the same image goes before the server's URL.
                 currentArtworkData?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
                 (currentArtworkContentUri ?: currentArtworkUri)?.let { setArtworkUri(it) }
+                if (currentArtworkIsFallback) {
+                    setExtras(Bundle().apply { putBoolean(EXTRA_ARTWORK_FALLBACK, true) })
+                }
             }
             .build()
     }
@@ -203,6 +235,7 @@ class MetadataForwardingPlayer(
         currentArtworkData = null
         currentArtworkUri = null
         currentArtworkContentUri = null
+        currentArtworkIsFallback = false
         currentAlbumArtist = null
         currentYear = null
         currentTrackNumber = null
@@ -242,6 +275,11 @@ class MetadataForwardingPlayer(
         return baseItem.buildUpon()
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    companion object {
+        /** In the metadata's extras, true while the artwork is the stand-in for none. */
+        const val EXTRA_ARTWORK_FALLBACK = "com.sendspindroid.ARTWORK_FALLBACK"
     }
 
     // Track listeners for metadata change notifications

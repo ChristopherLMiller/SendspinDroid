@@ -135,6 +135,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _bitPerfectUsb = MutableStateFlow(UserSettings.bitPerfectUsb)
     val bitPerfectUsb: StateFlow<Boolean> = _bitPerfectUsb.asStateFlow()
 
+    // Both are read and written straight through UserSettings, whose flows the
+    // service and Now Playing follow, so no broadcast is needed for either.
+    val showStreamFormat: StateFlow<Boolean> = UserSettings.showStreamFormatFlow
+    val simulateMobileData: StateFlow<Boolean> = UserSettings.simulateMobileDataFlow
+
     // Performance settings
     private val _lowMemoryMode = MutableStateFlow(UserSettings.lowMemoryMode)
     val lowMemoryMode: StateFlow<Boolean> = _lowMemoryMode.asStateFlow()
@@ -275,6 +280,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** PlaybackService reconnects a live session, whose hello offers other rates. */
+    fun setShowStreamFormat(enabled: Boolean) {
+        UserSettings.showStreamFormat = enabled
+    }
+
+    fun setSimulateMobileData(enabled: Boolean) {
+        UserSettings.simulateMobileData = enabled
+    }
+
     fun setBitPerfectUsb(enabled: Boolean) {
         UserSettings.bitPerfectUsb = enabled
         _bitPerfectUsb.value = enabled

@@ -131,6 +131,8 @@ fun SettingsScreen(
     val mobileAudioQuality by viewModel.mobileAudioQuality.collectAsStateWithLifecycle()
     val supportedQualitySteps by viewModel.supportedQualitySteps.collectAsStateWithLifecycle()
     val bitPerfectUsb by viewModel.bitPerfectUsb.collectAsStateWithLifecycle()
+    val showStreamFormat by viewModel.showStreamFormat.collectAsStateWithLifecycle()
+    val simulateMobileData by viewModel.simulateMobileData.collectAsStateWithLifecycle()
     val lowMemoryMode by viewModel.lowMemoryMode.collectAsStateWithLifecycle()
     val highPowerMode by viewModel.highPowerMode.collectAsStateWithLifecycle()
     val autoStartOnBoot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
@@ -256,6 +258,12 @@ fun SettingsScreen(
                 checked = serverColors,
                 onCheckedChange = { viewModel.setServerColors(it) }
             )
+            SwitchPreference(
+                title = stringResource(R.string.pref_show_stream_format_title),
+                summary = stringResource(R.string.pref_show_stream_format_summary),
+                checked = showStreamFormat,
+                onCheckedChange = { viewModel.setShowStreamFormat(it) }
+            )
 
             // Audio Category
             PreferenceCategory(title = stringResource(R.string.pref_category_audio))
@@ -365,6 +373,16 @@ fun SettingsScreen(
 
             // Debug Category
             PreferenceCategory(title = stringResource(R.string.pref_category_debug))
+
+            // A TV has no mobile data, so there is no mobile quality to test.
+            if (!isTv) {
+                SwitchPreference(
+                    title = stringResource(R.string.pref_simulate_mobile_data_title),
+                    summary = stringResource(R.string.pref_simulate_mobile_data_summary),
+                    checked = simulateMobileData,
+                    onCheckedChange = { viewModel.setSimulateMobileData(it) }
+                )
+            }
 
             // Anonymous, opt-in telemetry (off by default).
             var telemetryEnabled by remember { mutableStateOf(Telemetry.isEnabled()) }

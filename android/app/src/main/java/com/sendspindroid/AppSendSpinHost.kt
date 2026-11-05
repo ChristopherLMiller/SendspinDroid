@@ -21,8 +21,12 @@ object AppSendSpinHost : SendSpinHost {
     override val highPowerMode: Boolean get() = UserSettings.highPowerMode
     override val serverColors: Boolean get() = UserSettings.serverColors
 
-    /** The default network as the connection coordinator last saw it: where a new connection goes. */
-    override fun onMobileData(): Boolean = PlaybackService.networkState.value.onMobileData
+    /**
+     * The default network as the connection coordinator last saw it: where a
+     * new connection goes. Mobile data too while it is simulated (debug).
+     */
+    override fun onMobileData(): Boolean =
+        UserSettings.simulateMobileData || PlaybackService.networkState.value.onMobileData
     override fun audioQuality(mobileData: Boolean): AudioQuality = UserSettings.audioQuality(mobileData)
     override fun bitPerfectFormats(): BitPerfectFormats? = PlaybackService.bitPerfectFormats.value
     override fun outputDelayMs(): Int = UserSettings.getOutputDelayMs()

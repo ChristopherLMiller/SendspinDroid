@@ -64,6 +64,8 @@ import com.sendspindroid.model.PlaybackState
 import com.sendspindroid.model.PlaybackStateType
 import com.sendspindroid.model.SyncStats
 import com.sendspindroid.model.UnifiedServer
+import com.sendspindroid.model.codecName
+import com.sendspindroid.model.kiloHertz
 import com.sendspindroid.sendspin.SendSpin
 import com.sendspindroid.sendspin.pairing.PairedServers
 import com.sendspindroid.sendspin.pairing.PairingCodeFormat
@@ -99,6 +101,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -346,6 +350,22 @@ class PlaybackService : MediaLibraryService() {
     private var binaryArtworkGeneration = 0
     private val effectiveArtwork: Bitmap?
         get() = if (lastArtworkUrl != null) urlArtwork else binaryArtwork
+    // The URL whose image is being fetched, null when none is: while it is,
+    // the stand-in is not shown, so a track with art does not flash it first.
+    private var fetchingArtworkUrl: String? = null
+
+    // Shown for a track with no artwork, so the last track's image is not
+    // left up in its place: the app's own placeholder, drawn once.
+    private val fallbackArtwork: Bitmap? by lazy {
+        try {
+            androidx.core.content.ContextCompat.getDrawable(
+                this, com.sendspindroid.R.drawable.placeholder_album_simple
+            )?.toBitmap(FALLBACK_ARTWORK_PX, FALLBACK_ARTWORK_PX)
+        } catch (e: Exception) {
+            Log.w(TAG, "Fallback artwork unavailable", e)
+            null
+        }
+    }
     // ImageLoader is null when low memory mode is enabled
     private var imageLoader: ImageLoader? = null
 
@@ -437,6 +457,19 @@ class PlaybackService : MediaLibraryService() {
     private var pausedForCall = false       // we sent 'pause' for a call and nobody has changed playback since
     private var transientFocusLoss: AudioInterruption? = null  // transient loss still in force
 
+    // A pause asked for on this device stops its output at once, ahead of the
+    // server: the server's paused state takes a round trip and the server's
+    // own handling to come back, and the audio queued ahead plays out until
+    // then. True from the request until the server reports paused or stopped,
+    // or the user plays again. Main thread.
+    private var localPausePending = false
+    private val localPauseTimeout = Runnable { onLocalPauseTimedOut() }
+
+    private val backOffMobileDataCheck = Runnable {
+        val state = coordinator.networkState.value
+        if (state.isConnected && !state.onMobileData) sendSpinClient?.onBackOffMobileData()
+    }
+
     // A call can take focus slightly before the audio mode says it is a call
     // (and a VoIP app may only switch mode when answered), so while a transient
     // loss is being handled as plain audio the mode is polled, and the loss is
@@ -494,6 +527,17 @@ class PlaybackService : MediaLibraryService() {
         // taken are logged at INFO under this tag: adb logcat -s AudioFocus
         private const val FOCUS_TAG = "AudioFocus"
         private const val CALL_MODE_RECHECK_MS = 1000L
+
+        // How long a pause asked for here waits for the server's paused state
+        // before the output goes on again
+        private const val LOCAL_PAUSE_TIMEOUT_MS = 3000L
+
+        // How long the device must stay off mobile data before a connection
+        // made over it moves to the Wi-Fi quality
+        private const val BACK_OFF_MOBILE_DATA_SETTLE_MS = 10_000L
+
+        // Size of the stand-in artwork, within the session's bitmap limit
+        private const val FALLBACK_ARTWORK_PX = 320
 
         // Wake lock refresh strategy:
         // - Use a 30-minute timeout so if release fails (crash, etc.), max battery drain is 30 min
@@ -723,6 +767,15 @@ class PlaybackService : MediaLibraryService() {
             IntentFilter(SettingsViewModel.ACTION_BIT_PERFECT_USB_CHANGED)
         )
 
+        // Simulated mobile data (debug) turned on or off: the live connection
+        // asks for the quality of the network it now counts as on.
+        serviceScope.launch {
+            UserSettings.simulateMobileDataFlow.drop(1).collect { simulated ->
+                Log.i(TAG, "Simulated mobile data: $simulated")
+                sendSpinClient?.onMobileDataChanged()
+            }
+        }
+
         // Initialize Coil ImageLoader for artwork fetching (skip in low memory mode)
         if (!com.sendspindroid.UserSettings.lowMemoryMode) {
             imageLoader = ImageLoader.Builder(this)
@@ -766,7 +819,17 @@ class PlaybackService : MediaLibraryService() {
         // Mirrors the Coordinator's NetworkState into the companion flow for
         // in-process observers (MainActivity).
         serviceScope.launch {
-            coordinator.networkState.collect { state -> _networkState.value = state }
+            coordinator.networkState.collect { state ->
+                _networkState.value = state
+                // Off mobile data: once it has held for a while, a connection
+                // made over mobile data moves to the Wi-Fi quality. Waiting
+                // keeps the edge of Wi-Fi range, where it comes and goes, from
+                // reconnecting again and again.
+                mainHandler.removeCallbacks(backOffMobileDataCheck)
+                if (state.isConnected && !state.onMobileData) {
+                    mainHandler.postDelayed(backOffMobileDataCheck, BACK_OFF_MOBILE_DATA_SETTLE_MS)
+                }
+            }
         }
 
         // Reconnect status: mirrored into the companion flow for in-process
@@ -955,8 +1018,11 @@ class PlaybackService : MediaLibraryService() {
                 _artistArtwork.value = null
                 _serverColors.value = null
                 _streamFormat.value = null
+                localPausePending = false
+                mainHandler.removeCallbacks(localPauseTimeout)
                 lastArtworkUrl = null
                 lastTrackTitle = null
+                fetchingArtworkUrl = null
                 urlArtwork = null
                 binaryArtwork = null
                 binaryArtworkGeneration++
@@ -1333,7 +1399,7 @@ class PlaybackService : MediaLibraryService() {
                     // Playing: resume playback if paused
                     Log.d(TAG, "State is playing - resuming audio and acquiring playback locks")
                     sendSpinPlayer?.updatePlayWhenReadyFromServer(true)
-                    engine.applyServerPlayback(newState)
+                    if (!localPausePending) engine.applyServerPlayback(newState)
                     acquirePlaybackLocks()
                 }
 
@@ -1381,7 +1447,7 @@ class PlaybackService : MediaLibraryService() {
                             // Playing: resume playback if paused
                             Log.d(TAG, "Playback playing - resuming audio and acquiring playback locks")
                             sendSpinPlayer?.updatePlayWhenReadyFromServer(true)
-                            engine.applyServerPlayback(newPlaybackState)
+                            if (!localPausePending) engine.applyServerPlayback(newPlaybackState)
                             sendSpinPlayer?.setSyncAudioPlayer(engine.hostPlayer)
                             acquirePlaybackLocks()
                         }
@@ -1466,6 +1532,7 @@ class PlaybackService : MediaLibraryService() {
                 if (artworkUrl.isEmpty()) {
                     lastArtworkUrl = null
                     urlArtwork = null
+                    fetchingArtworkUrl = null
                 } else if (artworkUrl != lastArtworkUrl || titleChanged) {
                     lastArtworkUrl = artworkUrl
                     urlArtwork = null
@@ -1595,7 +1662,9 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
+        fetchingArtworkUrl = url
         serviceScope.launch(Dispatchers.IO) {
+            var loaded = false
             try {
                 val request = ImageRequest.Builder(this@PlaybackService)
                     .data(url)
@@ -1605,15 +1674,30 @@ class PlaybackService : MediaLibraryService() {
                 if (result is SuccessResult) {
                     val bitmap = result.drawable.toBitmap()
                     val scaled = scaleArtwork(bitmap)
+                    loaded = true
                     mainHandler.post {
                         // The track moved on while this was loading.
                         if (url != lastArtworkUrl) return@post
+                        fetchingArtworkUrl = null
                         urlArtwork = scaled
                         updateMediaSessionArtwork(scaled)
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to fetch artwork", e)
+            }
+            if (!loaded) {
+                // No image from the URL: the stand-in goes up, not the last track's
+                mainHandler.post {
+                    if (url != lastArtworkUrl || fetchingArtworkUrl != url) return@post
+                    fetchingArtworkUrl = null
+                    Log.w(TAG, "No artwork from $url - showing the stand-in")
+                    updateMediaMetadata(
+                        _playbackState.value.title ?: "",
+                        _playbackState.value.artist ?: "",
+                        _playbackState.value.album ?: ""
+                    )
+                }
             }
         }
     }
@@ -1674,16 +1758,24 @@ class PlaybackService : MediaLibraryService() {
         val state = _playbackState.value
 
         // "" clears a text field the track has none of, as in
-        // updateMediaSessionArtwork.
+        // updateMediaSessionArtwork. The artwork is cleared the same way: no
+        // image is a clear, not "keep the last one", or a track without art
+        // would go on showing the one before it. With nothing to show and
+        // nothing on its way, the stand-in is shown instead.
+        val artwork = effectiveArtwork
+        val loading = lastArtworkUrl != null && fetchingArtworkUrl == lastArtworkUrl
+        val fallback = if (artwork == null && !loading) fallbackArtwork else null
         forwardingPlayer?.updateMetadata(
             title = state.title.orEmpty(),
             artist = state.artist.orEmpty(),
             album = state.album.orEmpty(),
-            artwork = effectiveArtwork,
-            artworkUri = state.artworkUrl?.let { Uri.parse(it) },
+            artwork = artwork ?: fallback,
+            artworkUri = Uri.parse(state.artworkUrl.orEmpty()),
+            clearArtwork = artwork == null,
             albumArtist = state.albumArtist,
             year = state.year,
-            trackNumber = state.track
+            trackNumber = state.track,
+            artworkIsFallback = fallback != null
         )
 
         broadcastMetadataToControllers(
@@ -2702,6 +2794,47 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
+     * The user asked this device to pause: stop its output now, before the
+     * command reaches the server, so the audio queued ahead is not heard. The
+     * queue is kept, as for a pause from the server. Should the server not
+     * report the pause within [LOCAL_PAUSE_TIMEOUT_MS] (the command was lost,
+     * or refused), the output goes on again: resuming sends the queue back
+     * through start gating, so it comes back in sync with the group.
+     */
+    private fun onUserPause() {
+        if (sendSpinClient?.isConnected != true) return
+        if (_playbackState.value.playbackState != PlaybackStateType.PLAYING) return
+        Log.i(TAG, "Pause asked here: stopping the output ahead of the server")
+        localPausePending = true
+        engine.applyServerPlayback(PlaybackStateType.PAUSED)
+        mainHandler.removeCallbacks(localPauseTimeout)
+        mainHandler.postDelayed(localPauseTimeout, LOCAL_PAUSE_TIMEOUT_MS)
+    }
+
+    /**
+     * The user asked to play while a local pause was still waiting for the
+     * server. If the server never left playing, nothing will tell the output
+     * to go on, so it goes on now.
+     */
+    private fun endLocalPause() {
+        if (!localPausePending) return
+        localPausePending = false
+        mainHandler.removeCallbacks(localPauseTimeout)
+        if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) {
+            engine.applyServerPlayback(PlaybackStateType.PLAYING)
+        }
+    }
+
+    private fun onLocalPauseTimedOut() {
+        if (!localPausePending) return
+        localPausePending = false
+        if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) {
+            Log.w(TAG, "No pause from the server within ${LOCAL_PAUSE_TIMEOUT_MS}ms - the output goes on")
+            engine.applyServerPlayback(PlaybackStateType.PLAYING)
+        }
+    }
+
+    /**
      * Abandons audio focus when playback stops.
      */
     private fun abandonAudioFocus() {
@@ -2810,6 +2943,13 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun noteServerPlaybackState(newState: PlaybackStateType) {
         val previous = _playbackState.value.playbackState
+        if (localPausePending &&
+            (newState == PlaybackStateType.PAUSED || newState == PlaybackStateType.STOPPED)
+        ) {
+            // The server has caught up with the pause; from here its state rules again
+            localPausePending = false
+            mainHandler.removeCallbacks(localPauseTimeout)
+        }
         if (pausedForCall && AudioInterruptionPolicy.callPauseSuperseded(previous, newState)) {
             pausedForCall = false
             Log.i(FOCUS_TAG, "call pause superseded (server $previous -> $newState): will not resume")
@@ -2992,6 +3132,25 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
         Log.d(TAG, "MediaLibrarySession initialized with browse tree support")
+
+        // The stream's format on the session's subtitle (Android Auto's second
+        // line), while the setting is on, as the pill on Now Playing shows it.
+        serviceScope.launch {
+            combine(
+                _streamFormat,
+                _outputBitPerfect,
+                UserSettings.showStreamFormatFlow,
+            ) { format, bitPerfect, show ->
+                if (!show || format == null) return@combine null
+                val label = getString(
+                    com.sendspindroid.R.string.stream_format_label,
+                    codecName(format.codec),
+                    format.bitDepth,
+                    kiloHertz(format.sampleRate),
+                )
+                if (bitPerfect) getString(com.sendspindroid.R.string.stream_format_bit_perfect, label) else label
+            }.collect { label -> forwardingPlayer?.setStreamFormatLabel(label) }
+        }
     }
 
     internal inner class LibraryCallback : MediaLibrarySession.Callback {
@@ -3676,7 +3835,10 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun initializePlayer() {
-        sendSpinPlayer = SendSpinPlayer().apply { onPlayRequested = { onUserPlay() } }
+        sendSpinPlayer = SendSpinPlayer().apply {
+            onPlayRequested = { onUserPlay().also { if (it) endLocalPause() } }
+            onPauseRequested = { onUserPause() }
+        }
         Log.d(TAG, "SendSpinPlayer initialized")
     }
 

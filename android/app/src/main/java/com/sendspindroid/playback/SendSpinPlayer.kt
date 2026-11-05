@@ -64,6 +64,13 @@ class SendSpinPlayer : Player {
      * False: nothing can play now, and the command is not sent.
      */
     var onPlayRequested: (() -> Boolean)? = null
+
+    /**
+     * Run when the user asks to pause, before the command goes to the server:
+     * this device's output can stop at once rather than play on until the
+     * server's paused state comes back.
+     */
+    var onPauseRequested: (() -> Unit)? = null
     private var syncAudioPlayer: SyncAudioPlayer? = null
 
     // Listener management - CopyOnWriteArrayList prevents ConcurrentModificationException
@@ -389,6 +396,7 @@ class SendSpinPlayer : Player {
         if (playWhenReady) {
             sendSpinClient?.play()
         } else {
+            onPauseRequested?.invoke()
             sendSpinClient?.pause()
         }
         listeners.forEach { it.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) }

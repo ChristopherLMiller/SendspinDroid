@@ -10,6 +10,9 @@ import androidx.preference.PreferenceManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.sendspindroid.sendspin.crypto.ClientIdentity
 import com.sendspindroid.sendspin.crypto.AndroidPairingConfigStore
 import com.sendspindroid.sendspin.crypto.EncryptedPrefsTrustStore
@@ -64,6 +67,7 @@ object UserSettings {
     const val KEY_WIFI_AUDIO_QUALITY = "wifi_audio_quality"
     const val KEY_MOBILE_AUDIO_QUALITY = "mobile_audio_quality"
     const val KEY_BIT_PERFECT_USB = "bit_perfect_usb"
+    const val KEY_SHOW_STREAM_FORMAT = "show_stream_format"
     const val KEY_FULL_SCREEN_MODE = "full_screen_mode"
     const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     const val KEY_HIGH_POWER_MODE = "high_power_mode"
@@ -147,6 +151,7 @@ object UserSettings {
                     sensitivePrefs = createEncryptedPrefs(appContext)
 
                     prefs = p
+                    _showStreamFormat.value = p.getBoolean(KEY_SHOW_STREAM_FORMAT, true)
                 }
             }
         }
@@ -695,6 +700,36 @@ object UserSettings {
     var bitPerfectUsb: Boolean
         get() = prefs?.getBoolean(KEY_BIT_PERFECT_USB, false) ?: false
         set(value) { prefs?.edit()?.putBoolean(KEY_BIT_PERFECT_USB, value)?.apply() }
+
+    private val _showStreamFormat = MutableStateFlow(true)
+
+    /**
+     * Whether the stream's format ("FLAC 24-bit / 48 kHz") is shown: the pill
+     * on Now Playing, and the media session's subtitle, the second line of
+     * Android Auto's Now Playing. On by default.
+     */
+    val showStreamFormatFlow: StateFlow<Boolean> = _showStreamFormat.asStateFlow()
+
+    var showStreamFormat: Boolean
+        get() = _showStreamFormat.value
+        set(value) {
+            _showStreamFormat.value = value
+            prefs?.edit()?.putBoolean(KEY_SHOW_STREAM_FORMAT, value)?.apply()
+        }
+
+    private val _simulateMobileData = MutableStateFlow(false)
+
+    /**
+     * Debug: the connection counts as on mobile data whatever network it is
+     * on, so the quality ladder can be tested without leaving Wi-Fi. Not
+     * saved: it is off again when the app restarts, so it cannot be left on
+     * by mistake and hold a home connection at mobile quality.
+     */
+    val simulateMobileDataFlow: StateFlow<Boolean> = _simulateMobileData.asStateFlow()
+
+    var simulateMobileData: Boolean
+        get() = _simulateMobileData.value
+        set(value) { _simulateMobileData.value = value }
 
     /** The quality for mobile data, or for Wi-Fi and every other network. */
     fun audioQuality(mobileData: Boolean): AudioQuality =

@@ -1994,8 +1994,15 @@ class MainActivity : AppCompatActivity() {
     private fun updateAlbumArt(mediaMetadata: MediaMetadata) {
         val artworkData = mediaMetadata.artworkData
         val artworkUri = mediaMetadata.artworkUri
+        val isFallback = mediaMetadata.extras
+            ?.getBoolean(com.sendspindroid.playback.MetadataForwardingPlayer.EXTRA_ARTWORK_FALLBACK) == true
 
         when {
+            // The track has no artwork: the app's own placeholder, themed for
+            // the screen, rather than the stand-in drawn for the session
+            isFallback -> {
+                viewModel.clearArtwork()
+            }
             artworkData != null && artworkData.isNotEmpty() -> {
                 viewModel.updateArtwork(ArtworkSource.ByteArray(artworkData))
             }

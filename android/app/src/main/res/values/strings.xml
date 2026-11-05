@@ -168,6 +168,10 @@
     <string name="audio_quality_step_opus">Opus, lossy</string>
     <string name="audio_quality_step_flac">FLAC %1$d-bit, lossless</string>
     <string name="audio_quality_step_pcm">PCM %1$d-bit, uncompressed</string>
+    <string name="pref_show_stream_format_title">Show stream format</string>
+    <string name="pref_show_stream_format_summary">Codec, bit depth and sample rate on Now Playing and in Android Auto.</string>
+    <string name="pref_simulate_mobile_data_title">Simulate mobile data</string>
+    <string name="pref_simulate_mobile_data_summary">Streams at the mobile data quality on any network, to test switching quality. Off again when the app restarts.</string>
     <string name="pref_bit_perfect_usb_title">Bit-perfect USB output</string>
     <string name="pref_bit_perfect_usb_summary">Sends audio to a USB DAC untouched, at the stream\'s own sample rate and bit depth, where the DAC supports them. Android sets no volume then: at full volume nothing is changed, below it the app lowers the level itself.</string>
 

@@ -100,6 +100,10 @@ class SettingsScreenTvTest {
         albumColors.assertIsFocused()
 
         albumColors.performKeyInput { pressKey(Key.DirectionDown) }
+        val showFormat = composeTestRule.onNodeWithText("Show stream format")
+        showFormat.assertIsFocused()
+
+        showFormat.performKeyInput { pressKey(Key.DirectionDown) }
         composeTestRule.onNodeWithText("Manual Sync Offset").assertIsFocused()
     }
 

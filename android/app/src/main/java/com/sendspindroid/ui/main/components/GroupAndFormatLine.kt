@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.sendspindroid.R
+import com.sendspindroid.UserSettings
 import com.sendspindroid.model.codecName
 import com.sendspindroid.model.kiloHertz
 import com.sendspindroid.playback.PlaybackService
@@ -42,8 +43,11 @@ fun GroupAndFormatLine(
     groupStyle: TextStyle,
     formatStyle: TextStyle,
     modifier: Modifier = Modifier,
-    bitPerfect: Boolean = PlaybackService.outputBitPerfect.collectAsStateWithLifecycle().value
+    bitPerfect: Boolean = PlaybackService.outputBitPerfect.collectAsStateWithLifecycle().value,
+    showFormat: Boolean = UserSettings.showStreamFormatFlow.collectAsStateWithLifecycle().value
 ) {
+    // Settings, "Show stream format": off, the line is the group alone
+    val streamFormat = streamFormat.takeIf { showFormat }
     if (groupName.isEmpty() && streamFormat == null) return
     Row(
         modifier = modifier.fillMaxWidth(),

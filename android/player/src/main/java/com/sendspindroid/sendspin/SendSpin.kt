@@ -919,7 +919,48 @@ class SendSpin(
      */
     fun onAudioQualityChanged() {
         val current = qualityChoice ?: return
-        val choice = chooseQuality(current.mobileData, offeredSteps)
+        reselectQuality(current, current.mobileData)
+    }
+
+    /**
+     * Whether this connection counts as on mobile data changed without a new
+     * connection: the host's simulated mobile data, for testing the quality
+     * ladder without leaving the network. The step for the user's quality on
+     * the network it now counts as is asked for, as for a change of setting.
+     * A real change of network makes a new connection, whose hello reads the
+     * network itself.
+     */
+    fun onMobileDataChanged() {
+        val current = qualityChoice ?: return
+        val mobileData = host.onMobileData()
+        if (mobileData == current.mobileData) return
+        Log.i(TAG, "Connection now counts as on ${if (mobileData) "mobile data" else "Wi-Fi"}")
+        reselectQuality(current, mobileData)
+    }
+
+    /**
+     * The device is back on Wi-Fi (or Ethernet) and has stayed there, while
+     * this connection was made over mobile data. The connection itself is
+     * still on mobile data, kept up under the new network, so its data still
+     * goes there: asking for the Wi-Fi quality with `format` would spend more
+     * of the data plan, not less. When the Wi-Fi quality comes to another step,
+     * it connects again ("restart"), over Wi-Fi, for a hello with that step.
+     * The same step stays on, with no gap, until the next connection.
+     */
+    fun onBackOffMobileData() {
+        val current = qualityChoice ?: return
+        if (!current.mobileData || host.onMobileData()) return
+        val choice = chooseQuality(false, offeredSteps)
+        if (choice.step == current.step) {
+            Log.i(TAG, "Back on Wi-Fi: its quality is ${choice.step} as well - staying on this connection")
+            return
+        }
+        Log.i(TAG, "Back on Wi-Fi: reconnecting over it for ${choice.step} (was ${current.step} on mobile data)")
+        disconnectForReselection()
+    }
+
+    private fun reselectQuality(current: QualityChoice, mobileData: Boolean) {
+        val choice = chooseQuality(mobileData, offeredSteps)
         val network = if (choice.mobileData) "mobile data" else "Wi-Fi"
         if (choice.step == current.step) {
             qualityChoice = choice
