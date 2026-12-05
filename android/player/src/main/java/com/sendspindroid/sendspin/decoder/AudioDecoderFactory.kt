@@ -104,6 +104,22 @@ object AudioDecoderFactory {
     }
 
     /**
+     * The rate the platform mixer plays media at, and never less than the
+     * default 48 kHz. Everything that does not go out bit-perfect is
+     * resampled to it, so a higher rate buys nothing there.
+     */
+    fun mixerSampleRate(): Int {
+        val native = try {
+            @Suppress("DEPRECATION")
+            AudioTrack.getNativeOutputSampleRate(android.media.AudioManager.STREAM_MUSIC)
+        } catch (e: Exception) {
+            Log.d(TAG, "Mixer rate unknown: ${e.message}")
+            0
+        }
+        return maxOf(native, SendSpinProtocol.AudioFormat.SAMPLE_RATE)
+    }
+
+    /**
      * The steps of the quality ladder this device plays at the default rate.
      * PCM 16 is always among them. FLAC 24 needs both a 24-bit output and a
      * FLAC decoder that hands back more than 16 bits

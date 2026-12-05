@@ -69,11 +69,23 @@ class BitPerfectHelloTest : E2ETestBase() {
     }
 
     @Test
-    fun `without a bit-perfect output the device probe decides`() {
+    fun `without a bit-perfect output no rate above the mixer's is offered`() {
+        // The probe accepts every candidate rate here, but the mixer
+        // resamples all of them to its own
+        every { AudioDecoderFactory.mixerSampleRate() } returns 48_000
         connect(null)
 
-        // The probe accepts every candidate rate here
-        assertTrue(helloFormats().any { it.second == 192_000 })
+        assertTrue(helloFormats().all { it.second <= 48_000 })
+        assertTrue(helloFormats().any { it.second == 44_100 })
+    }
+
+    @Test
+    fun `a mixer running above 48 kHz is offered its own rate`() {
+        every { AudioDecoderFactory.mixerSampleRate() } returns 96_000
+        connect(null)
+
+        assertTrue(helloFormats().any { it.second == 96_000 })
+        assertTrue(helloFormats().none { it.second > 96_000 })
     }
 
     @Test

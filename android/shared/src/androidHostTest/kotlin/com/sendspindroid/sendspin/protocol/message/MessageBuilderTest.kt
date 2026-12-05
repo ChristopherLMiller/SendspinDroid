@@ -390,14 +390,16 @@ class MessageBuilderTest {
     }
 
     @Test
-    fun buildSupportedFormats_candidateListStillReaches768kHz32Bit() {
+    fun buildSupportedFormats_candidateListReaches384kHz32BitAndNoHigher() {
         val formats = MessageBuilder.buildSupportedFormats(
             steps = listOf(QualityStep.PCM_16, QualityStep.PCM_24, QualityStep.PCM_32),
             supportedSampleRates = SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES
         )
         // The default leads; the highest rate and depth are still offered
         assertEquals(MessageBuilder.FormatEntry("pcm", 48000, 2, 16), formats.first())
-        assertTrue(formats.contains(MessageBuilder.FormatEntry("pcm", 768000, 2, 32)))
+        assertTrue(formats.contains(MessageBuilder.FormatEntry("pcm", 384000, 2, 32)))
+        // aiosendspin skips every format above 384 kHz
+        assertTrue(formats.none { it.sampleRate > 384000 })
     }
 
     // --- calculateBufferCapacity ---

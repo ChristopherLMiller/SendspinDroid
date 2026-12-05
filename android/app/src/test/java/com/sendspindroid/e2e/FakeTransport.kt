@@ -65,7 +65,44 @@ class FakeTransport : SendSpinTransport {
         if (_state != TransportState.Connected) return false
         val json = bytes.jsonFrameText()
         if (json != null) sentTextMessages.add(json) else sentBinaryMessages.add(bytes)
+        if (json != null && answersTimeSync) answerClientTime(json)
         return true
+    }
+
+    /**
+     * Whether a client/time is answered with a server/time, as a server does.
+     * A burst sends each request only after the previous reply, and the
+     * initial client/state waits for the first burst, so without answers a
+     * player never reports its state.
+     */
+    @Volatile
+    var answersTimeSync = true
+
+    private val timeReplies = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FakeTransport-time").apply { isDaemon = true }
+    }
+
+    /**
+     * The server goes quiet: no more server/time, and none still on its way
+     * once this returns. For tests of what silence does.
+     */
+    fun stopAnsweringTimeSync() {
+        answersTimeSync = false
+        timeReplies.submit {}.get()
+    }
+
+    private fun answerClientTime(json: String) {
+        if ("\"client/time\"" !in json) return
+        val id = Regex("\"client_transmitted\"\\s*:\\s*(-?\\d+)").find(json)?.groupValues?.get(1) ?: return
+        // On its own thread, as a reply arrives: never inside the client's send
+        timeReplies.execute {
+            if (_state != TransportState.Connected || !answersTimeSync) return@execute
+            val nowUs = System.nanoTime() / 1000
+            simulateTextMessage(
+                """{"type":"server/time","payload":{"client_transmitted":$id,""" +
+                    """"server_received":$nowUs,"server_transmitted":$nowUs}}"""
+            )
+        }
     }
 
     override fun close(code: Int, reason: String) {

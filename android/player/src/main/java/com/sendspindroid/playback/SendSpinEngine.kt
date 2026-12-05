@@ -158,6 +158,9 @@ class SendSpinEngine(
             val epoch: Int,
         ) : DecodeTask()
         object Flush : DecodeTask()
+        // stream/clear with from_timestamp: what the decoder still holds of
+        // [generation]'s chunks plays if it is before [fromUs]
+        class CutFrom(val fromUs: Long, val generation: Int) : DecodeTask()
         object Release : DecodeTask()
     }
 
@@ -194,6 +197,26 @@ class SendSpinEngine(
     @Volatile
     private var decodeGeneration = 0
 
+    // The generations a stream/clear with from_timestamp ended, each with its
+    // from_timestamp. Their chunks before it are still wanted: such a clear
+    // keeps "the buffered chunks" before it. Written on WS-IO only.
+    private val partialCuts = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    /**
+     * Whether audio at [timestampUs] from a chunk of [generation] still
+     * plays: the generation is the current one, or every clear since it cut
+     * only from a later time.
+     */
+    private fun stillWanted(generation: Int, timestampUs: Long): Boolean {
+        var g = generation
+        while (g != decodeGeneration) {
+            val cut = partialCuts[g] ?: return false
+            if (timestampUs >= cut) return false
+            g++
+        }
+        return true
+    }
+
     // Which stream a format change belongs to. Moved on by a stream/start
     // that begins a new stream, by stream/end and by releasePlayer, but not
     // by stream/clear: a format change still applies after a clear. A
@@ -219,6 +242,7 @@ class SendSpinEngine(
                             is DecodeTask.Chunk -> handleDecodeChunk(task)
                             is DecodeTask.StartStream -> handleDecodeStartStream(task)
                             DecodeTask.Flush -> handleDecodeFlush()
+                            is DecodeTask.CutFrom -> handleDecodeCutFrom(task)
                             DecodeTask.Release -> handleDecodeRelease()
                         }
                     } catch (e: Exception) {
@@ -403,6 +427,7 @@ class SendSpinEngine(
         // the worker is holding a format switch back.
         leadEstimator.reset(advertisedBufferCapacity())
         decodeGeneration++
+        partialCuts.clear()
         scope.launch { decodeChannel.send(DecodeTask.Flush) }
 
         scope.launch {
@@ -410,6 +435,30 @@ class SendSpinEngine(
             Log.d(TAG, "Stream clear - flushing audio buffer")
             releaseRetiredPlayers()
             player?.clearBuffer()
+        }
+    }
+
+    /**
+     * `stream/clear` with `from_timestamp`: "discard only the buffered chunks
+     * whose timestamp is at or after from_timestamp, keep playing the earlier
+     * chunks without interruption, and continue with chunks received after
+     * this message". The timeline goes on: no decoder flush of the kept
+     * audio, no start gating.
+     */
+    fun onStreamClearFrom(fromTimestampUs: Long) {
+        Log.i(TAG, "Stream clear from ${fromTimestampUs}us")
+        val cut = decodeGeneration
+        // An earlier cut of this generation from a later time is wider: the
+        // narrower one is what applies to it now
+        partialCuts[cut] = minOf(fromTimestampUs, partialCuts[cut] ?: Long.MAX_VALUE)
+        decodeGeneration++
+        // Ordered with the chunks: whatever the decoder holds of the chunks
+        // before this message comes out before the next is decoded
+        scope.launch { decodeChannel.send(DecodeTask.CutFrom(fromTimestampUs, cut)) }
+
+        scope.launch {
+            retiredPlayers.forEach { it.clearFrom(fromTimestampUs) }
+            player?.clearFrom(fromTimestampUs)
         }
     }
 
@@ -594,7 +643,7 @@ class SendSpinEngine(
         // look-ahead backlog clears near-instantly instead of grinding through
         // player.queueChunk back-pressure at real-time rate -- that
         // stall is what delayed decoder reconfiguration in issue #114.
-        if (t.generation != decodeGeneration) return
+        if (!stillWanted(t.generation, t.serverTimeMicros)) return
 
         // No decoder means the stream's codec could not be set up: drop the
         // chunk. PCM has a decoder of its own, so nothing passes through raw.
@@ -629,10 +678,11 @@ class SendSpinEngine(
             // so the backlog stays encoded in decodeChannel; a stream/clear or
             // stream/end bumps decodeGeneration and ends the wait.
             val samples = (pcm.size / out.bytesPerFrame).toLong()
-            while (t.generation == decodeGeneration && !out.hasRoomFor(samples)) {
+            val wanted = { stillWanted(t.generation, audio.timestampUs) }
+            while (wanted() && !out.hasRoomFor(samples)) {
                 delay(FORMAT_SWITCH_POLL_MS)
             }
-            out.queueChunk(audio.timestampUs, pcm) { t.generation == decodeGeneration }
+            out.queueChunk(audio.timestampUs, pcm, wanted)
         }
     }
 
@@ -657,17 +707,18 @@ class SendSpinEngine(
         // That audio belongs to the generation the stream/start arrived in,
         // so a clear or end since then discards it, and it waits for room
         // like any other chunk.
-        val current = { t.generation == decodeGeneration && t.epoch == streamEpoch.get() }
+        val current = { ts: Long -> stillWanted(t.generation, ts) && t.epoch == streamEpoch.get() }
         val out = player
-        if (t.keepBuffered && current() && out != null) {
+        if (t.keepBuffered && current(Long.MIN_VALUE) && out != null) {
             val held = audioDecoder?.drain().orEmpty()
             val heldDepth = decoderStream?.bitDepth
             Log.d(TAG, "Previous decoder handed back ${held.size} buffers (${held.sumOf { it.pcm.size }} bytes)")
             for (audio in held) {
                 val pcm = atOutputDepth(audio.pcm, heldDepth, out)
                 val samples = (pcm.size / out.bytesPerFrame).toLong()
-                while (current() && !out.hasRoomFor(samples)) delay(FORMAT_SWITCH_POLL_MS)
-                out.queueChunk(audio.timestampUs, pcm, current)
+                val wanted = { current(audio.timestampUs) }
+                while (wanted() && !out.hasRoomFor(samples)) delay(FORMAT_SWITCH_POLL_MS)
+                out.queueChunk(audio.timestampUs, pcm, wanted)
             }
         }
 
@@ -753,6 +804,28 @@ class SendSpinEngine(
         audioDecoder?.flush()
     }
 
+    /**
+     * The decoder can still hold audio of the chunks before a partial clear,
+     * the last of them kept: take it out, queue what comes before the cut,
+     * and flush, so audio of the cut chunks is not played under the chunks
+     * that follow.
+     */
+    private suspend fun handleDecodeCutFrom(t: DecodeTask.CutFrom) {
+        val decoder = audioDecoder ?: return
+        val held = decoder.drain()
+        decoder.flush()
+        val out = player ?: return
+        val depth = decoderStream?.bitDepth
+        for (audio in held) {
+            val wanted = { stillWanted(t.generation, audio.timestampUs) }
+            if (!wanted()) continue
+            val pcm = atOutputDepth(audio.pcm, depth, out)
+            val samples = (pcm.size / out.bytesPerFrame).toLong()
+            while (wanted() && !out.hasRoomFor(samples)) delay(FORMAT_SWITCH_POLL_MS)
+            out.queueChunk(audio.timestampUs, pcm, wanted)
+        }
+    }
+
     private fun handleDecodeRelease() {
         audioDecoder?.release()
         audioDecoder = null
@@ -781,7 +854,7 @@ class SendSpinEngine(
             2 * SendSpinProtocol.Buffer.DURATION_NORMAL_SEC
         }
         // A very high rate or bit depth would make that many seconds hundreds
-        // of megabytes (768 kHz / 32-bit stereo: about 430 MB), so the queue is
+        // of megabytes (384 kHz / 32-bit stereo: about 215 MB), so the queue is
         // also capped in bytes and holds fewer seconds instead.
         val bytesPerFrame = (channels * (bitDepth / 8)).coerceAtLeast(1).toLong()
         val maxSamplesByBytes = SendSpinProtocol.Buffer.MAX_DECODED_QUEUE_BYTES / bytesPerFrame

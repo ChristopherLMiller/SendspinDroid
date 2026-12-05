@@ -1610,6 +1610,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onStreamClear() = engine.onStreamClear()
 
+        override fun onStreamClearFrom(fromTimestampUs: Long) = engine.onStreamClearFrom(fromTimestampUs)
+
         override fun onStreamEnd() = engine.onStreamEnd()
 
         override fun onAudioChunk(serverTimeMicros: Long, audioData: ByteArray) =

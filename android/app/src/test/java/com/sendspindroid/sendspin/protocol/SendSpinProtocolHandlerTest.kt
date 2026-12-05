@@ -445,10 +445,45 @@ class SendSpinProtocolHandlerTest {
         )
     }
 
+    private fun storeHoldingARecord() = com.sendspindroid.sendspin.crypto.InMemoryTrustStore(
+        listOf(com.sendspindroid.sendspin.crypto.PskRecord("rec", ByteArray(32) { 7 }, "srv1"))
+    )
+
     @Test
-    fun `available stays true when sync is lost after first convergence`() {
+    fun `set_output_delay is offered on an unpaired session only while no pairing record is held`() {
+        handler.sendClientStateSnapshot()
+        assertTrue(handler.sentMessages.last().contains("set_output_delay"))
+
+        handler.store = storeHoldingARecord()
+        handler.sendClientStateSnapshot()
+        assertFalse(handler.sentMessages.last().contains("set_output_delay"))
+
+        // A paired session
+        handler.matchedCategory = PskCategory.LONG_TERM
+        handler.sendClientStateSnapshot()
+        assertTrue(handler.sentMessages.last().contains("set_output_delay"))
+    }
+
+    @Test
+    fun `set_output_delay is ignored on an unpaired session of a paired client`() {
+        handler.store = storeHoldingARecord()
+        val before = handler.exposedTimeFilter().outputDelayMs
+
+        handler.handleTextMessageForTest(
+            """{"type":"server/command","payload":{"player":{"command":"set_output_delay","output_delay_ms":250}}}"""
+        )
+
+        assertEquals(before, handler.exposedTimeFilter().outputDelayMs, 0.0)
+    }
+
+    @Test
+    fun `available does not follow the clock`() {
+        // rc2: false means only "in use by an external system and will not
+        // yield", and it ends the client's streams. The clock not being ready
+        // yet holds back the initial client/state instead, and sync lost mid
+        // stream mutes locally.
         val filter = handler.exposedTimeFilter()
-        assertFalse("Not available before the filter converges", handler.exposedIsAvailable())
+        assertTrue("available before the filter converges", handler.exposedIsAvailable())
 
         for (i in 1..30) {
             filter.addMeasurement(10_000L, 3000L, i * 1_000_000L)
@@ -456,16 +491,39 @@ class SendSpinProtocolHandlerTest {
         handler.evaluateAndPublishSyncStateForTest()
         assertTrue(handler.exposedIsAvailable())
 
-        // "available: false" ends our streams, so losing sync mid-stream must
-        // mute locally instead of reporting it.
         filter.reset()
         handler.evaluateAndPublishSyncStateForTest()
         assertEquals("error", handler.exposedSyncState())
         assertTrue("Sync loss must not report unavailable", handler.exposedIsAvailable())
+    }
 
-        // A new connection starts from scratch.
-        handler.resetSyncStateTrackingForTest()
-        assertFalse(handler.exposedIsAvailable())
+    @Test
+    fun `the initial client state waits for the first clock measurement`() {
+        // setUp's activation already sent the initial state
+        handler = TestProtocolHandler()
+        handler.clockMeasured = false
+        handler.setHandshakeCompleteForTest()
+        handler.handleTextMessageForTest(
+            """{"type":"server/activate","payload":{"activities":["playback"],"active_roles":["player@v1"]}}"""
+        )
+        assertTrue("no client/state before the filter's count is 1",
+            handler.sentMessages.none { "client/state" in it })
+
+        handler.exposedTimeFilter().addMeasurement(10_000L, 3000L, 1_000_000L)
+        handler.sendClientStateSnapshot()
+        assertEquals(1, handler.sentMessages.count { "client/state" in it })
+    }
+
+    @Test
+    fun `without the player role the initial client state does not wait for the clock`() {
+        // setUp's activation already sent the initial state
+        handler = TestProtocolHandler()
+        handler.clockMeasured = false
+        handler.setHandshakeCompleteForTest()
+        handler.handleTextMessageForTest(
+            """{"type":"server/activate","payload":{"activities":["playback"],"active_roles":["metadata@v1"]}}"""
+        )
+        assertEquals(1, handler.sentMessages.count { "client/state" in it })
     }
 
     @Test
@@ -747,6 +805,10 @@ class TestProtocolHandler(
 
     override fun matchedPskCategory(): PskCategory = matchedCategory
 
+    var store: com.sendspindroid.sendspin.crypto.TrustStore? = null
+
+    override fun trustStore(): com.sendspindroid.sendspin.crypto.TrustStore? = store
+
     override fun isUnpairedAccessEnabled(): Boolean = unpairedAccess
 
     override fun claimsColorRole(): Boolean = colorRole
@@ -807,6 +869,14 @@ class TestProtocolHandler(
     override fun getCoroutineScope(): CoroutineScope = testScope
 
     override fun getTimeFilter(): SendspinTimeFilter = timeFilter
+
+    /**
+     * Stands in for the time filter's first measurement, which holds back the
+     * initial client/state. True unless a test is about that wait.
+     */
+    var clockMeasured = true
+
+    override fun clockMeasured(): Boolean = clockMeasured || super.clockMeasured()
 
     var lowMemoryMode = false
 

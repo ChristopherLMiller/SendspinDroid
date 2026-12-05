@@ -76,7 +76,7 @@ class ChannelKeySwapTest {
             )
         }
         val underNew = byteArrayOf(newKey, SendSpinProtocol.BinaryType.JSON.toByte()) +
-            """{"type":"server/hello"}""".encodeToByteArray()
+            """{"type":"server/hello","payload":{}}""".encodeToByteArray()
         val decoded = codec.decode(underNew)
         assertTrue("a peer frame under the new key must decode, got $decoded",
             decoded is NoiseWireCodec.Decoded.Json)

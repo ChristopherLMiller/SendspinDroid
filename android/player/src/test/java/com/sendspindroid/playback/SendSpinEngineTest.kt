@@ -428,4 +428,75 @@ class SendSpinEngineTest {
 
         verify(exactly = 2) { AudioDecoderFactory.create(any<String>()) }
     }
+
+    // ========== stream/clear with from_timestamp ==========
+
+    /** A decoder that hands each chunk straight back, stamped with its own time. */
+    private fun passThroughDecoder(): AudioDecoder = mockk<AudioDecoder>(relaxed = true) {
+        every { decode(any(), any()) } answers { listOf(DecodedAudio(secondArg(), firstArg())) }
+    }
+
+    @Test
+    fun `a clear from a timestamp keeps the chunks before it and continues with later ones`() {
+        every { AudioDecoderFactory.create(any<String>()) } returns passThroughDecoder()
+        startStream()
+
+        // Received before the clear, still waiting to be decoded
+        engine.onAudioChunk(1_000L, ByteArray(16))
+        engine.onAudioChunk(5_000L, ByteArray(16))
+        engine.onStreamClearFrom(3_000L)
+        // Received after it: "The first chunk after this message can
+        // therefore have an earlier timestamp than chunks received before it"
+        engine.onAudioChunk(3_000L, ByteArray(16))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        verify { players[0].queueChunk(1_000L, any(), any()) }
+        verify(exactly = 0) { players[0].queueChunk(5_000L, any(), any()) }
+        verify { players[0].queueChunk(3_000L, any(), any()) }
+        verify { players[0].clearFrom(3_000L) }
+        verify(exactly = 0) { players[0].clearBuffer() }
+    }
+
+    @Test
+    fun `a clear from a timestamp keeps the decoder's held audio before it only`() {
+        val decoder = passThroughDecoder()
+        every { decoder.drain() } returns listOf(DecodedAudio(2_000L, ByteArray(16)), DecodedAudio(4_000L, ByteArray(16)))
+        every { AudioDecoderFactory.create(any<String>()) } returns decoder
+        startStream()
+
+        engine.onStreamClearFrom(3_000L)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        verify { players[0].queueChunk(2_000L, any(), any()) }
+        verify(exactly = 0) { players[0].queueChunk(4_000L, any(), any()) }
+        verify { decoder.flush() }
+    }
+
+    @Test
+    fun `a full clear after a partial one discards what the partial one kept`() {
+        every { AudioDecoderFactory.create(any<String>()) } returns passThroughDecoder()
+        startStream()
+
+        engine.onAudioChunk(1_000L, ByteArray(16))
+        engine.onStreamClearFrom(3_000L)
+        engine.onStreamClear()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        verify(exactly = 0) { players[0].queueChunk(1_000L, any(), any()) }
+    }
+
+    @Test
+    fun `a second partial clear from an earlier time also cuts the chunks the first kept`() {
+        every { AudioDecoderFactory.create(any<String>()) } returns passThroughDecoder()
+        startStream()
+
+        engine.onAudioChunk(1_000L, ByteArray(16))
+        engine.onAudioChunk(2_000L, ByteArray(16))
+        engine.onStreamClearFrom(3_000L)
+        engine.onStreamClearFrom(2_000L)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        verify { players[0].queueChunk(1_000L, any(), any()) }
+        verify(exactly = 0) { players[0].queueChunk(2_000L, any(), any()) }
+    }
 }

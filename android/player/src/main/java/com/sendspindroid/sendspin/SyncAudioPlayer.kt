@@ -210,7 +210,6 @@ class SyncAudioPlayer(
         // Sync correction thresholds (microseconds), from the spec's suggested
         // strategy (roles/player/v1.md, "Sample deletion and insertion")
         private const val DEADBAND_THRESHOLD_US = 100L          // 100us - no correction needed
-        private const val SNAP_THRESHOLD_US = 1_000L            // 1ms accuracy floor - one-shot resync beyond it
 
         // Soft correction: one step of CORRECTION_STEP_US of audio (1 frame at
         // 48kHz) at most every CORRECTION_INTERVAL_US. 21us per 20ms is a 0.1%
@@ -218,6 +217,16 @@ class SyncAudioPlayer(
         // of error per second.
         private const val CORRECTION_STEP_US = 21L
         private const val CORRECTION_INTERVAL_US = 20_000L
+
+        // "When the error leaves +/-1 ms during playback and the speed cap
+        // allows bringing it back within +/-1 ms in 10 seconds, players SHOULD
+        // soft-correct it instead of resynchronizing in one shot." Soft
+        // correction recovers 10.5ms in 10s, so a one-shot resync is for an
+        // error past the 1ms floor plus that: 11.5ms.
+        private const val ACCURACY_FLOOR_US = 1_000L
+        private const val SOFT_RECOVERY_WINDOW_US = 10_000_000L
+        private const val SNAP_THRESHOLD_US =
+            ACCURACY_FLOOR_US + SOFT_RECOVERY_WINDOW_US * CORRECTION_STEP_US / CORRECTION_INTERVAL_US
 
         // Startup grace period - no corrections until timing stabilizes (Windows SDK: 500ms)
         private const val STARTUP_GRACE_PERIOD_US = 500_000L    // 500ms grace period
@@ -396,6 +405,11 @@ class SyncAudioPlayer(
 
     // Sync tracking
     private var lastChunkServerTime = 0L
+
+    // Server time where the audio the playback loop has taken from the queue
+    // ends: that audio is in the output and no clear can take it back. 0 when
+    // nothing has been taken since the last reset. Guarded by stateLock.
+    private var takenEndUs = 0L
 
     // Sync error tracking
     private val totalFramesWritten = AtomicLong(0)  // Total frames written to AudioTrack
@@ -838,6 +852,7 @@ class SyncAudioPlayer(
             // Reset gap/overlap tracking
             expectedNextTimestampUs = null
             lastChunkServerTime = 0L
+            takenEndUs = 0L
 
             // Reset playback state machine
             setPlaybackState(PlaybackState.INITIALIZING)
@@ -1087,6 +1102,46 @@ class SyncAudioPlayer(
             clearQueueAndRequestReset()
 
             PlayerLog.Audio.d("Buffer cleared, state=$playbackState")
+        }
+    }
+
+    /**
+     * `stream/clear` with `from_timestamp`: drop the queued chunks whose
+     * timestamp is at or after [fromUs] and keep playing the earlier ones,
+     * with no reset. "If audio at or after from_timestamp is already buffered
+     * in the client's audio backend and the client cannot discard it, that
+     * audio still plays, and the client MUST drop the audio of chunks received
+     * after this message up to where it ends": the overlap trim in
+     * [processChunk] does that once the expected next timestamp is there.
+     *
+     * Thread-safe. The queue is a concurrent one that start gating also
+     * polls, so chunks are removed in place, never by rebuilding it.
+     */
+    fun clearFrom(fromUs: Long) {
+        if (isReleased.get()) return
+        stateLock.withLock {
+            var removedSamples = 0L
+            var removedChunks = 0
+            chunkQueue.removeIf { chunk ->
+                (chunk.serverTimeMicros >= fromUs).also {
+                    if (it) { removedSamples += chunk.sampleCount; removedChunks++ }
+                }
+            }
+            totalQueuedSamples.addAndGet(-removedSamples)
+
+            // Where the audio that still plays ends: the last kept chunk, or
+            // what the output already holds, whichever is later
+            val keptEndUs = chunkQueue.lastOrNull()
+                ?.let { it.serverTimeMicros + (it.sampleCount * 1_000_000L) / sampleRate } ?: 0L
+            val playsUntilUs = maxOf(keptEndUs, takenEndUs)
+            val expected = expectedNextTimestampUs
+            if (expected != null) {
+                // Nothing was buffered past fromUs: the next chunk is placed
+                // as it would have been
+                expectedNextTimestampUs = maxOf(minOf(expected, fromUs), playsUntilUs)
+            }
+            PlayerLog.Audio.i("Clear from ${fromUs}us: dropped $removedChunks chunks " +
+                "(${removedSamples * 1000 / sampleRate}ms), audio plays until ${playsUntilUs}us")
         }
     }
 
@@ -1796,7 +1851,10 @@ class SyncAudioPlayer(
         // gating since this iteration read the state: that audio waits for it.
         val chunk = stateLock.withLock {
             if (resetRequested || playbackState != PlaybackState.PLAYING) null
-            else chunkQueue.poll()?.also { totalQueuedSamples.addAndGet(-it.sampleCount.toLong()) }
+            else chunkQueue.poll()?.also {
+                totalQueuedSamples.addAndGet(-it.sampleCount.toLong())
+                takenEndUs = it.serverTimeMicros + (it.sampleCount * 1_000_000L) / sampleRate
+            }
         } ?: return 0
 
         // Normal playback: update correction schedule and write chunk

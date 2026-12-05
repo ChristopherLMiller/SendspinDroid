@@ -147,6 +147,7 @@ class ConnectionEndTest : E2ETestBase() {
     @Test
     fun `a stall is reconnected`() {
         connectedAndBusy()
+        fakeTransport.stopAnsweringTimeSync()
         getField<AtomicLong>(client, "lastByteReceivedAtMs").set(System.nanoTime() / 1_000_000 - 60_000L)
 
         invoke("checkStall")
@@ -206,7 +207,7 @@ class ConnectionEndTest : E2ETestBase() {
     fun `server unpair is not reconnected`() {
         connectedAndBusy()
 
-        fakeTransport.simulateTextMessage("""{"type":"server/unpair"}""")
+        fakeTransport.simulateTextMessage("""{"type":"server/unpair","payload":{}}""")
         awaitClosed()
 
         assertTrue(fakeTransport.hasSentMessageContaining("\"reason\":\"unpaired\""))
@@ -305,13 +306,13 @@ class ConnectionEndTest : E2ETestBase() {
     @Test
     fun `server unpair is handled again on the next connection`() {
         connectedAndBusy()
-        fakeTransport.simulateTextMessage("""{"type":"server/unpair"}""")
+        fakeTransport.simulateTextMessage("""{"type":"server/unpair","payload":{}}""")
         awaitClosed()
 
         injectTransportAndConnect()
         fakeServer.completeHandshake()
         setField(client, "matchedPsk", Psk(ByteArray(32) { 7 }, PskCategory.LONG_TERM, "server-id"))
-        fakeTransport.simulateTextMessage("""{"type":"server/unpair"}""")
+        fakeTransport.simulateTextMessage("""{"type":"server/unpair","payload":{}}""")
 
         verify(timeout = 2_000, exactly = 2) { mockCallback.onUnpaired("server-id") }
     }

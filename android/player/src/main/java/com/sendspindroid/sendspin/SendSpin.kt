@@ -175,6 +175,12 @@ class SendSpin(
         fun onArtistArtwork(imageData: ByteArray?) {}
         fun onStreamStart(codec: String, sampleRate: Int, channels: Int, bitDepth: Int, codecHeader: ByteArray?)
         fun onStreamClear()
+
+        /**
+         * `stream/clear` with `from_timestamp`: only the audio at or after
+         * [fromTimestampUs] (server time) goes; the earlier audio plays on.
+         */
+        fun onStreamClearFrom(fromTimestampUs: Long) = onStreamClear()
         fun onStreamEnd()
         fun onAudioChunk(serverTimeMicros: Long, audioData: ByteArray)
         fun onVolumeChanged(volume: Int)
@@ -846,20 +852,29 @@ class SendSpin(
         offeredSteps = supported
         Log.i(TAG, "Quality ${choice.quality} on ${if (mobileData) "mobile data" else "Wi-Fi"}: " +
             "asking for ${choice.step} (device plays ${supported.sorted()})")
-        // Low-memory mode stays at the single default rate: the receive buffer
-        // is sized from the highest PCM entry advertised, and high rates cost
-        // proportionally more memory.
-        val sampleRates = if (isLowMemoryMode()) {
-            listOf(SendSpinProtocol.AudioFormat.SAMPLE_RATE)
-        } else {
-            SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES
-        }
         // On a bit-perfect output only its own rates are offered, so a server
         // that follows a track's native rate, or the next one up, picks a rate
         // the device takes untouched
         val bitPerfect = host.bitPerfectFormats()?.takeUnless { it.isEmpty() }
         offeredBitPerfect = bitPerfect
         if (bitPerfect != null) Log.i(TAG, "Offering the bit-perfect output's rates: ${bitPerfect.formats.sortedBy { it.first }}")
+        val sampleRates = when {
+            // Low-memory mode stays at the single default rate: the receive
+            // buffer is sized from the highest PCM entry advertised, and high
+            // rates cost proportionally more memory.
+            isLowMemoryMode() -> listOf(SendSpinProtocol.AudioFormat.SAMPLE_RATE)
+            bitPerfect != null -> SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES
+            // Through the mixer (the speaker, a headset, Bluetooth) every track
+            // is resampled to the mixer's rate, so a higher rate is heard no
+            // better and costs its bandwidth in full: 24-bit 192 kHz PCM is
+            // 9-12 Mbit/s, and the server sends 30 s of it as fast as the link
+            // goes. A server that follows a track's native rate then resamples
+            // it to one offered here instead.
+            else -> {
+                val mixerRate = AudioDecoderFactory.mixerSampleRate()
+                SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES.filter { it <= mixerRate }
+            }
+        }
         val playsOut: (Int, Int) -> Boolean = { rate, depth ->
             bitPerfect?.covers(rate, depth) ?: AudioDecoderFactory.isPcmOutputSupported(rate, depth)
         }
@@ -1045,6 +1060,10 @@ class SendSpin(
 
     override fun onStreamClear() {
         callback.onStreamClear()
+    }
+
+    override fun onStreamClearFrom(fromTimestampUs: Long) {
+        callback.onStreamClearFrom(fromTimestampUs)
     }
 
     override fun onStreamEnd() {

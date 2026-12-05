@@ -13,6 +13,27 @@ import kotlin.math.roundToInt
 object MessageBuilder {
 
     /**
+     * At most [maxBytes] of this in UTF-8, cut at a character boundary,
+     * never inside a surrogate pair.
+     */
+    fun String.truncateUtf8(maxBytes: Int): String {
+        if (encodeToByteArray().size <= maxBytes) return this
+        var bytes = 0
+        var i = 0
+        while (i < length) {
+            val cp = if (this[i].isHighSurrogate() && i + 1 < length) 2 else 1
+            val size = substring(i, i + cp).encodeToByteArray().size
+            if (bytes + size > maxBytes) break
+            bytes += size
+            i += cp
+        }
+        return substring(0, i)
+    }
+
+    /** The top of `min_buffer_ms`'s range (roles/player/v1.md). */
+    const val MAX_MIN_BUFFER_MS = 5000
+
+    /**
      * A `supported_pair_methods` entry: the method identifier is the key, and
      * the rest is its pair-method descriptor (pairing.md).
      *
@@ -90,7 +111,8 @@ object MessageBuilder {
         val message = buildJsonObject {
             put("type", SendSpinProtocol.MessageType.CLIENT_HELLO)
             put("payload", buildJsonObject {
-                put("name", deviceName)
+                // "MUST be at most 64 bytes in UTF-8", device_info's strings too
+                put("name", deviceName.truncateUtf8(RangeCheck.NAME_MAX_BYTES))
                 put("supported_roles", buildJsonArray {
                     add(kotlinx.serialization.json.JsonPrimitive(SendSpinProtocol.Roles.PLAYER))
                     add(kotlinx.serialization.json.JsonPrimitive(SendSpinProtocol.Roles.CONTROLLER))
@@ -104,8 +126,8 @@ object MessageBuilder {
                 })
                 put("device_info", buildJsonObject {
                     put("product_name", "SendSpinDroid")
-                    put("manufacturer", manufacturer)
-                    put("software_version", softwareVersion)
+                    put("manufacturer", manufacturer.truncateUtf8(RangeCheck.NAME_MAX_BYTES))
+                    put("software_version", softwareVersion.truncateUtf8(RangeCheck.NAME_MAX_BYTES))
                 })
                 put("player@v1_support", buildJsonObject {
                     put("supported_formats", buildJsonArray {
@@ -318,6 +340,7 @@ object MessageBuilder {
         playerRoleActive: Boolean = true,
         format: FormatEntry? = null,
         artworkRoleActive: Boolean = false,
+        offerOutputDelayCommand: Boolean = true,
     ): String {
         val message = buildJsonObject {
             put("type", SendSpinProtocol.MessageType.CLIENT_STATE)
@@ -339,8 +362,10 @@ object MessageBuilder {
                     // server to compensate a second time.
                     put("output_delay_ms", outputDelayMs.roundToInt().coerceIn(0, 5000))
                     // Both timing fields are always required for players.
-                    put("required_lead_time_ms", requiredLeadTimeMs)
-                    put("min_buffer_ms", minBufferMs)
+                    // "non-negative"
+                    put("required_lead_time_ms", requiredLeadTimeMs.coerceAtLeast(0))
+                    // "range 0-5000": a value outside it is a protocol error
+                    put("min_buffer_ms", minBufferMs.coerceIn(0, MAX_MIN_BUFFER_MS))
                     // "subset of: 'volume', 'mute', 'set_output_delay'".
                     // Advertises settability, not reportability: the spec says a
                     // server "MUST NOT treat a reported volume or muted as
@@ -349,7 +374,11 @@ object MessageBuilder {
                     put("supported_commands", buildJsonArray {
                         add(kotlinx.serialization.json.JsonPrimitive("volume"))
                         add(kotlinx.serialization.json.JsonPrimitive("mute"))
-                        add(kotlinx.serialization.json.JsonPrimitive("set_output_delay"))
+                        // "A client that holds a pairing record MUST NOT list
+                        // 'set_output_delay' on an unpaired session."
+                        if (offerOutputDelayCommand) {
+                            add(kotlinx.serialization.json.JsonPrimitive("set_output_delay"))
+                        }
                     })
                     if (format != null) put("format", formatObject(format))
                 })

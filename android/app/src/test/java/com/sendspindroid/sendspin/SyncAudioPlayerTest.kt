@@ -332,6 +332,45 @@ class SyncAudioPlayerTest {
         assertEquals("One overlap should have been trimmed", 1L, stats.overlapsTrimmed)
     }
 
+    // ========================================================================
+    // stream/clear with from_timestamp
+    // ========================================================================
+
+    private fun queuedTimestamps(): List<Long> = getChunkQueue().map { chunk ->
+        chunk!!::class.java.getDeclaredField("serverTimeMicros").let { it.isAccessible = true; it.getLong(chunk) }
+    }
+
+    @Test
+    fun `clearFrom drops the chunks at or after the time and keeps the earlier ones`() {
+        // 20 ms chunks from 1.00 s to 1.08 s
+        for (i in 0 until 5) queueChunkDirect(1_000_000L + i * 20_000L, 960)
+
+        player.clearFrom(1_040_000L)
+
+        assertEquals(listOf(1_000_000L, 1_020_000L), queuedTimestamps())
+        assertEquals(40L, player.getBufferedDurationMs())
+        assertEquals("no reset: the earlier audio plays on", PlaybackState.WAITING_FOR_START, player.getPlaybackState())
+
+        // The server's next chunk starts at from_timestamp and follows on
+        queueChunkDirect(1_040_000L, 960)
+        assertEquals(listOf(1_000_000L, 1_020_000L, 1_040_000L), queuedTimestamps())
+        assertEquals(0L, player.getStats().overlapsTrimmed)
+    }
+
+    @Test
+    fun `after clearFrom the audio the output already has is not played twice`() {
+        for (i in 0 until 5) queueChunkDirect(1_000_000L + i * 20_000L, 960)
+        // The output took everything up to 1.06 s, past the clear
+        setField("takenEndUs", 1_060_000L)
+        getChunkQueue().clear()
+
+        player.clearFrom(1_040_000L)
+        queueChunkDirect(1_040_000L, 960)  // 1.04-1.06 s: all still playing
+        queueChunkDirect(1_060_000L, 960)
+
+        assertEquals(listOf(1_060_000L), queuedTimestamps())
+    }
+
     @Test
     fun `complete overlap skips entire chunk`() {
         val firstTimestampUs = 1_000_000L

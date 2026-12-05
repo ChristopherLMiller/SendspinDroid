@@ -13,6 +13,7 @@ import com.sendspindroid.sendspin.protocol.message.ArtworkReceiver
 import com.sendspindroid.sendspin.protocol.message.BinaryMessageParser
 import com.sendspindroid.sendspin.protocol.message.MessageBuilder
 import com.sendspindroid.sendspin.protocol.message.MessageParser
+import com.sendspindroid.sendspin.protocol.message.RangeCheck
 import com.sendspindroid.sendspin.protocol.timesync.TimeSyncManager
 import com.sendspindroid.shared.platform.Platform
 import kotlinx.coroutines.CoroutineScope
@@ -207,6 +208,12 @@ abstract class SendSpinProtocolHandler(
     protected abstract fun onStreamClear()
 
     /**
+     * Called for a `stream/clear` with `from_timestamp`: clear only the audio
+     * at or after [fromTimestampUs]. A full clear unless overridden.
+     */
+    protected open fun onStreamClearFrom(fromTimestampUs: Long) = onStreamClear()
+
+    /**
      * Called when stream ends (server terminates playback).
      */
     protected abstract fun onStreamEnd()
@@ -334,18 +341,18 @@ abstract class SendSpinProtocolHandler(
     /**
      * Send client/time message for clock synchronization.
      */
-    protected fun sendClientTime() {
+    protected fun sendClientTime(): Long? {
         // A burst that was already under way when its connection ended can
         // reach this point after the next connection's channel is installed.
         // Nothing but client/hello may precede that connection's activation.
-        if (!activationSeen) return
+        if (!activationSeen) return null
         // The value in the message only identifies it: the server echoes it,
         // and the reply is matched to the time the frame really left. Between
         // here and the socket are a coroutine dispatch, the encryption and
         // the transport's send queue - milliseconds that would otherwise be
         // counted as network round trip.
-        val id = System.nanoTime() / 1000 // Convert to microseconds
-        val channel = wireCodec ?: return
+        val id = nextClientTimeId()
+        val channel = wireCodec ?: return null
         getCoroutineScope().launch {
             if (wireCodec !== channel || rehandshakeInProgress) return@launch
             try {
@@ -362,6 +369,16 @@ abstract class SendSpinProtocolHandler(
                 onProtocolFailure("outbound encryption failed: ${e.message}")
             }
         }
+        return id
+    }
+
+    // The id a client/time carries: microseconds on the monotonic clock, and
+    // never the same twice, so each reply is matched to its own request.
+    private var lastClientTimeId = 0L
+
+    private fun nextClientTimeId(): Long = synchronized(clientTimeSentAt) {
+        lastClientTimeId = maxOf(System.nanoTime() / 1000, lastClientTimeId + 1)
+        lastClientTimeId
     }
 
     // When each client/time in flight left, by the id it carried. A burst is
@@ -423,31 +440,25 @@ abstract class SendSpinProtocolHandler(
     /**
      * Whether this client can currently participate in playback.
      *
-     * Two conditions, and they mean different things:
-     *
-     * - The time filter must have converged. "A player MUST NOT report
-     *   `available: true` until its time filter has converged enough to begin
-     *   scheduling playback." Reporting availability early invites the server to
-     *   schedule audio against a clock estimate we do not trust yet.
-     * - The output must not be held by an external system. That is the ONLY
-     *   other meaning `available: false` carries since the spec replaced the old
-     *   `state` string (#115) - it is not a way to signal a sync problem.
-     *
-     * Note the asymmetry with the old tri-state: there is no longer any way to
-     * tell the server "I am here but unhealthy". A client that loses sync mid
-     * stream stays `available: true` and mutes its own output; going
-     * `available: false` would make the server move us to a solo group and
-     * require an explicit `switch` to get back, which is much more disruptive
-     * than a brief mute.
+     * `false` has one meaning: "the client is in use by an external system
+     * and will not yield to Sendspin on request". The server then moves the
+     * client to a solo group and ends its streams, so it is never a way to
+     * say the clock is not ready yet: that is what holding back the initial
+     * `client/state` is for (see [sendPlayerStateUpdate]). A client that
+     * loses sync mid stream stays `available: true` and mutes its own output.
      */
-    protected fun isAvailable(): Boolean {
-        if (externalSourceActive) return false
-        // Convergence gates only the FIRST `available: true`. Once reached it
-        // is latched for the connection: the server ends our streams the
-        // moment we report false, so a filter that wobbles when a stream
-        // starts must not take us out of the playback it just joined.
-        return hasEverConverged || getTimeFilter().isConverged
-    }
+    protected fun isAvailable(): Boolean = !externalSourceActive
+
+    /**
+     * "A client whose `player` or `source` role is active MUST NOT send its
+     * initial `client/state` until its time filter's `count` is at least 1."
+     * True once the first one went out on this connection.
+     */
+    @Volatile
+    private var initialStateSent = false
+
+    /** Whether the time filter has a measurement: its `count` is at least 1. */
+    protected open fun clockMeasured(): Boolean = getTimeFilter().measurementCountValue >= 1
 
     /**
      * Whether this client admits a server holding no pairing record.
@@ -485,6 +496,12 @@ abstract class SendSpinProtocolHandler(
             // the one gate for all of them; accepting the activation sends the
             // first, with whatever changed in the meantime.
             if (!activationSeen) return@sendProtocolMessageBuiltOnSend null
+            // The first one waits for the clock; the time sync manager sends
+            // it once a burst has fed the filter (onMeasurementApplied)
+            if (!initialStateSent && activeRoles.contains(ROLE_PLAYER_V1) &&
+                !clockMeasured()
+            ) return@sendProtocolMessageBuiltOnSend null
+            initialStateSent = true
 
             // The spec's output_delay_ms, NOT our signed staticDelayMs: the
             // latter is the user's or a server's sync offset, which the server
@@ -497,9 +514,19 @@ abstract class SendSpinProtocolHandler(
                 playerRoleActive = activeRoles.contains(ROLE_PLAYER_V1),
                 format = preferredFormat,
                 artworkRoleActive = activeRoles.contains(SendSpinProtocol.Roles.ARTWORK),
+                offerOutputDelayCommand = offersOutputDelayCommand(),
             )
         }
     }
+
+    /**
+     * "A client that holds a pairing record MUST NOT list 'set_output_delay'
+     * on an unpaired session. A client that holds none MAY list it there,
+     * until it is paired." A paired session is one keyed by a long-term PSK.
+     */
+    private fun offersOutputDelayCommand(): Boolean =
+        matchedPskCategory() == PskCategory.LONG_TERM ||
+            trustStore()?.listRecords().isNullOrEmpty()
 
     private fun requiredLeadTimeMs(): Int = syncOffsetLeadMs() + if (outputStarted) {
         SendSpinProtocol.PlayerTiming.REQUIRED_LEAD_TIME_WARM_MS
@@ -831,7 +858,11 @@ abstract class SendSpinProtocolHandler(
         timeSyncManager = TimeSyncManager(
             timeFilter = timeFilter,
             sendClientTime = { sendClientTime() },
-            onMeasurementApplied = { evaluateAndPublishSyncState() },
+            onMeasurementApplied = {
+                evaluateAndPublishSyncState()
+                // The initial client/state held back for the clock
+                if (!initialStateSent) sendPlayerStateUpdate()
+            },
             tag = tag,
             suspendedTimeMicros = suspendedTimeMicros,
         )
@@ -901,6 +932,7 @@ abstract class SendSpinProtocolHandler(
         unpairHandled = false
 
         activationSeen = false
+        initialStateSent = false
         activeRoles = emptyList()
         activities = emptySet()
         advertisedFormats = emptyList()
@@ -1101,6 +1133,15 @@ abstract class SendSpinProtocolHandler(
             // here, so one that does is not obeyed and not answered.
             if (!applicationMessagesAllowed() && type !in BEFORE_ACTIVATION) {
                 Log.w(tag, "Ignoring $type: no activation accepted on this connection")
+                return
+            }
+
+            // "A field value in a recognized message that is outside the fixed
+            // range or length limit its definition gives is a protocol error:
+            // the receiver MUST close the connection."
+            RangeCheck.violation(type, payload)?.let { reason ->
+                Log.w(tag, "Out-of-range value: $reason")
+                onProtocolFailure("out-of-range value: $reason")
                 return
             }
 
@@ -1937,7 +1978,7 @@ abstract class SendSpinProtocolHandler(
         val measurement = MessageParser.parseServerTime(payload, clientReceived, clientTransmitted)
 
         if (measurement != null) {
-            timeSyncManager?.onServerTime(measurement)
+            timeSyncManager?.onServerTime(measurement, id)
         }
     }
 
@@ -2100,6 +2141,12 @@ abstract class SendSpinProtocolHandler(
                 sendPlayerStateUpdate()
             }
             is ServerCommandResult.SetOutputDelay -> {
+                // "commands absent from the client's current
+                // supported_commands are ignored by the client"
+                if (!offersOutputDelayCommand()) {
+                    Log.w(tag, "Ignoring set_output_delay: not offered on an unpaired session")
+                    return
+                }
                 Log.i(tag, "Server command: set output delay to ${result.delayMs}ms")
                 // This is NOT a sync-offset correction, which is how it used to
                 // be applied. roles/player/v1.md defines it as delay BEYOND the
@@ -2183,8 +2230,17 @@ abstract class SendSpinProtocolHandler(
         // There is no player stream to clear on a connection without the role.
         if (!roleActive(ROLE_PLAYER_V1)) return
 
-        Log.v(tag, "Stream clear - flushing audio buffers (roles=${roles ?: "all"})")
-        onStreamClear()
+        // "If present, clients keep the buffered data before this time and
+        // clear only the data at or after it": for an announcement mixed into
+        // the music, or a next track that was already buffered
+        val fromTimestamp = payload?.get("from_timestamp")?.jsonPrimitive?.longOrNull
+        if (fromTimestamp != null) {
+            Log.v(tag, "Stream clear from ${fromTimestamp}us (roles=${roles ?: "all"})")
+            onStreamClearFrom(fromTimestamp)
+        } else {
+            Log.v(tag, "Stream clear - flushing audio buffers (roles=${roles ?: "all"})")
+            onStreamClear()
+        }
     }
 
     protected fun handleStreamEnd(payload: JsonObject?) {
@@ -2279,7 +2335,14 @@ abstract class SendSpinProtocolHandler(
         when (val decoded = codec.decode(bytes)) {
             is NoiseWireCodec.Decoded.Json -> handleTextMessage(decoded.text)
             is NoiseWireCodec.Decoded.Typed ->
-                if (!applicationMessagesAllowed()) {
+                if (decoded.type == SendSpinProtocol.BinaryType.AUDIO &&
+                    decoded.body.size < SendSpinProtocol.AUDIO_HEADER_SIZE_BYTES - 1
+                ) {
+                    // "An audio chunk shorter than 13 bytes is a protocol
+                    // error: the client MUST close the connection", whether
+                    // or not the role is active
+                    onProtocolFailure("audio chunk of ${decoded.body.size + 1} bytes, shorter than 13")
+                } else if (!applicationMessagesAllowed()) {
                     Log.w(tag, "Ignoring binary message ${decoded.type}: no activation accepted on this connection")
                 } else if (decoded.type - SendSpinProtocol.BinaryType.ARTWORK_BASE in 0..3) {
                     handleArtworkMessage(decoded.type, decoded.body)

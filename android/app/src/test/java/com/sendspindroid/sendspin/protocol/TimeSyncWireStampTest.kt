@@ -8,7 +8,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import kotlin.math.abs
 
 /**
  * The clock-sync round trip is measured between the moment a `client/time`
@@ -29,7 +28,6 @@ class TimeSyncWireStampTest {
         handler = TestProtocolHandler()
         handler.setHandshakeCompleteForTest()
         handler.handleTextMessageForTest(activate)
-        handler.startTimeSyncForTest()
         handler.sentMessages.clear()
     }
 
@@ -42,15 +40,6 @@ class TimeSyncWireStampTest {
         handler.handleBinaryMessageForTest(byteArrayOf(0) + json.encodeToByteArray())
     }
 
-    /**
-     * Starting time sync opens a burst, and a reply inside a burst is only
-     * handed to the filter when the burst ends: let it end.
-     */
-    private fun finishBurst() {
-        handler.testScheduler.advanceTimeBy(2_000)
-        handler.testScheduler.runCurrent()
-    }
-
     private fun sentClientTimeId(): Long =
         Json.parseToJsonElement(handler.sentMessages.last { "client/time" in it })
             .jsonObject["payload"]!!.jsonObject["client_transmitted"]!!.jsonPrimitive.long
@@ -58,41 +47,35 @@ class TimeSyncWireStampTest {
     @Test
     fun `the round trip starts when the frame leaves, not when the message was built`() {
         handler.holdWrites = true
-        handler.sendClientTimeForTest()
-        assertEquals("the frame is waiting in the send queue", 1, handler.heldWrites.size)
-
-        // The time the message spends queued behind other sends.
-        Thread.sleep(60)
-        val left = nowMicros()
-        handler.heldWrites.single().invoke()
-
-        // A server whose clock reads 0 answers at once, so the offset the
-        // filter takes from this one exchange is minus the midpoint of the
-        // send and receive times. Measured from when the message was built,
-        // that midpoint would be 30 ms earlier.
-        deliverServerTime(sentClientTimeId(), serverMicros = 0)
-        val arrived = nowMicros()
-        finishBurst()
-
+        handler.startTimeSyncForTest()
         val filter = handler.exposedTimeFilter()
+
+        // A burst sends each request once the previous reply is in, so each
+        // one is held, released and answered in turn until the burst is done.
+        repeat(20) {
+            if (filter.measurementCountValue > 0) return@repeat
+            assertEquals("the frame is waiting in the send queue", 1, handler.heldWrites.size)
+            // The time the message spends queued behind other sends.
+            Thread.sleep(60)
+            handler.heldWrites.removeAt(0).invoke()
+            // A server that answers at once: the round trip is only the time
+            // from the frame leaving to the reply being handled.
+            deliverServerTime(sentClientTimeId(), serverMicros = 0)
+            handler.testScheduler.runCurrent()
+        }
+
         assertEquals(1, filter.measurementCountValue)
-        val midpoint = (left + arrived) / 2
-        val error = abs(-filter.offsetMicros - midpoint)
-        assertTrue("offset is ${error}us from the wire midpoint", error < 10_000)
+        // max_error is half the round trip: measured from when the message
+        // was built, the 60 ms queued would make it 30 ms
+        assertTrue("max_error ${filter.errorMicros}us", filter.errorMicros < 10_000)
     }
 
     @Test
-    fun `a reply that echoes an id we did not stamp is measured from the echoed value`() {
-        // What the round trip was measured from before, and still the right
-        // answer for a reply we hold no send time for.
-        val echoed = nowMicros()
-        deliverServerTime(echoed, serverMicros = 0)
-        val arrived = nowMicros()
-        finishBurst()
+    fun `a reply to no request of ours is not measured`() {
+        handler.startTimeSyncForTest()
+        deliverServerTime(nowMicros(), serverMicros = 0)
+        handler.testScheduler.runCurrent()
 
-        val filter = handler.exposedTimeFilter()
-        assertEquals(1, filter.measurementCountValue)
-        val error = abs(-filter.offsetMicros - (echoed + arrived) / 2)
-        assertTrue("offset is ${error}us from the midpoint", error < 10_000)
+        assertEquals(0, handler.exposedTimeFilter().measurementCountValue)
     }
 }

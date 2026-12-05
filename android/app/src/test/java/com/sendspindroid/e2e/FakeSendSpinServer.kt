@@ -180,7 +180,8 @@ class FakeSendSpinServer(
      * Send a group/update message.
      */
     fun sendGroupUpdate(
-        groupId: String = "group-1",
+        // 32 bytes base64url-encoded, as the spec requires
+        groupId: String = "Z3JvdXAtMS1ncm91cC0xLWdyb3VwLTEtZ3JvdXAtMS0",
         groupName: String = "Living Room",
         playbackState: String = "playing"
     ) {
@@ -238,6 +239,7 @@ class FakeSendSpinServer(
     fun sendStreamEnd() {
         val msg = buildJsonObject {
             put("type", "stream/end")
+            put("payload", buildJsonObject {})
         }
         transport.simulateTextMessage(msg.toString())
     }

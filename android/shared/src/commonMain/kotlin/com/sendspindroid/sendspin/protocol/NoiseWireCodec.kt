@@ -7,6 +7,10 @@ import com.sendspindroid.sendspin.crypto.NoiseTransport
 import com.sendspindroid.sendspin.protocol.message.FragmentReassembler
 import com.sendspindroid.sendspin.protocol.message.FragmentWriter
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -157,8 +161,28 @@ class NoiseWireCodec(
      * an opaque binary frame.
      */
     private fun asMessage(type: Int, body: ByteArray): Decoded = when (type) {
-        SendSpinProtocol.BinaryType.JSON -> Decoded.Json(body.decodeToString())
+        // "a message of type 0 whose body is not a valid UTF-8 JSON object
+        // with a type string and a payload object" is a protocol error
+        SendSpinProtocol.BinaryType.JSON -> try {
+            val text = body.decodeToString(throwOnInvalidSequence = true)
+            jsonEnvelopeError(text)?.let { Decoded.ProtocolError(it) } ?: Decoded.Json(text)
+        } catch (e: CharacterCodingException) {
+            Decoded.ProtocolError("JSON message is not valid UTF-8")
+        }
         else -> Decoded.Typed(type, body)
+    }
+
+    /** Why [text] is not a JSON object with a `type` string and a `payload` object, or null. */
+    private fun jsonEnvelopeError(text: String): String? {
+        val obj = try {
+            Json.parseToJsonElement(text) as? JsonObject
+        } catch (e: SerializationException) {
+            return "JSON message does not parse"
+        } ?: return "JSON message is not an object"
+        val type = obj["type"] as? JsonPrimitive
+        if (type == null || !type.isString) return "JSON message has no type string"
+        if (obj["payload"] !is JsonObject) return "JSON message has no payload object"
+        return null
     }
 
     sealed interface Decoded {

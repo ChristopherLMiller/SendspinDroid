@@ -294,6 +294,9 @@ open class AbortTestHandler(
 
     override fun getTimeFilter(): SendspinTimeFilter = timeFilter
 
+    // The clock as measured, so the initial client/state is not held back
+    override fun clockMeasured(): Boolean = true
+
     override fun isLowMemoryMode(): Boolean = false
     override fun getDeviceName(): String = "Test"
     override fun getManufacturer(): String = "Test"

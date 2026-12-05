@@ -533,37 +533,51 @@ class SyncAudioPlayerIntegrationTest {
     }
 
     @Test
-    fun `error past the floor is resynced in one shot by dropping the late prefix`() {
+    fun `an error soft correction can recover in 10 s is not resynced in one shot`() {
+        now = 1_000_000_000L
+        val (player, sink) = newSyncPlayer(PlaybackState.PLAYING)
+
+        // 5 ms past the floor: soft correction brings it back in about 4 s
+        repeat(10) { playChunkWithError(player, sink, errorUs = 5_000L) }
+
+        assertEquals(0L, player.getStats().syncCorrections)
+        assertTrue("soft-corrected one frame at a time", framesWritten(sink) in (10 * 960L - 10)..(10 * 960L - 1))
+    }
+
+    @Test
+    fun `error past what soft correction recovers is resynced in one shot by dropping the late prefix`() {
         now = 1_000_000_000L
         val (player, sink) = newSyncPlayer(PlaybackState.PLAYING)
 
         // The first reading has no earlier estimate to agree with: soft
-        // correction only (one frame).
-        playChunkWithError(player, sink, errorUs = 5_000L)
+        // correction only (one frame per 20 ms).
+        playChunkWithError(player, sink, errorUs = 15_000L, frames = 1920)
         assertEquals(0L, player.getStats().syncCorrections)
-        assertEquals(959L, framesWritten(sink))
+        assertEquals(1918L, framesWritten(sink))
 
-        playChunkWithError(player, sink, errorUs = 5_000L)
-        assertEquals("5 ms prefix dropped", 959L + 720L, framesWritten(sink))
-        assertEquals(240 * bytesPerFrame, sink.writes.last().offset)
+        val writesBefore = sink.writes.size
+        playChunkWithError(player, sink, errorUs = 15_000L, frames = 1920)
+        assertEquals("15 ms prefix dropped", 1918L + 1200L, framesWritten(sink))
+        assertEquals(720 * bytesPerFrame, sink.writes[writesBefore].offset)
         assertEquals(1L, player.getStats().syncCorrections)
 
         // The estimate starts over; no second resync while it settles.
-        repeat(10) { playChunkWithError(player, sink, errorUs = 5_000L) }
+        repeat(10) { playChunkWithError(player, sink, errorUs = 15_000L, frames = 1920) }
         assertEquals(1L, player.getStats().syncCorrections)
-        assertEquals(959L + 720L + 10 * 960L, framesWritten(sink))
+        assertEquals(1918L + 1200L + 10 * 1920L, framesWritten(sink))
     }
 
     @Test
-    fun `error past the floor is resynced in one shot by inserting silence when early`() {
+    fun `error past what soft correction recovers is resynced in one shot by inserting silence when early`() {
         now = 1_000_000_000L
         val (player, sink) = newSyncPlayer(PlaybackState.PLAYING)
 
-        playChunkWithError(player, sink, errorUs = -5_000L)
-        playChunkWithError(player, sink, errorUs = -5_000L)
+        playChunkWithError(player, sink, errorUs = -15_000L, frames = 1920)
+        val writesBefore = sink.writes.size
+        playChunkWithError(player, sink, errorUs = -15_000L, frames = 1920)
 
-        assertEquals("5 ms of silence ahead of the second chunk", 961L + 240L + 960L, framesWritten(sink))
-        assertTrue(sink.writes[sink.writes.size - 2].snapshotFirstBytes.all { it == 0.toByte() })
+        assertEquals("15 ms of silence ahead of the second chunk", 1922L + 720L + 1920L, framesWritten(sink))
+        assertTrue(sink.writes[writesBefore].snapshotFirstBytes.all { it == 0.toByte() })
         assertEquals(1L, player.getStats().syncCorrections)
     }
 
@@ -573,7 +587,7 @@ class SyncAudioPlayerIntegrationTest {
         val (player, sink) = newSyncPlayer(PlaybackState.PLAYING)
 
         repeat(50) { playChunkWithError(player, sink, errorUs = 0L) }
-        playChunkWithError(player, sink, errorUs = 5_000L)
+        playChunkWithError(player, sink, errorUs = 15_000L)
         repeat(50) { playChunkWithError(player, sink, errorUs = 0L) }
 
         assertEquals(0L, player.getStats().syncCorrections)
@@ -585,7 +599,7 @@ class SyncAudioPlayerIntegrationTest {
         val (player, sink) = newSyncPlayer(PlaybackState.PLAYING)
         setField(player, "playingStateEnteredAtUs", now / 1000)
 
-        repeat(10) { playChunkWithError(player, sink, errorUs = 5_000L) }  // 200 ms
+        repeat(10) { playChunkWithError(player, sink, errorUs = 15_000L) }  // 200 ms
 
         assertEquals(10 * 960L, framesWritten(sink))
         assertEquals(0L, player.getStats().syncCorrections)

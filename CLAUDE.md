@@ -63,7 +63,7 @@ Bytes 13+:   Encoded audio frame
 ```
 
 ### Audio Format
-- 48kHz default sample rate; PCM and FLAC also offer the candidate rates in `SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES` (up to 768kHz), filtered at connect by `AudioDecoderFactory` probing the device output and FLAC decoder (Opus stays at 48kHz). Buffers are capped in bytes (`SendSpinProtocol.Buffer`)
+- 48kHz default sample rate; PCM and FLAC also offer the candidate rates in `SendSpinProtocol.AudioFormat.SUPPORTED_SAMPLE_RATES` (up to 384kHz, aiosendspin's limit), filtered at connect by `AudioDecoderFactory` probing the device output and FLAC decoder (Opus stays at 48kHz). Through the mixer (no bit-perfect DAC) only rates up to the mixer's own (`AudioDecoderFactory.mixerSampleRate`, at least 48kHz) are offered: Android resamples everything else down, so higher rates cost bandwidth and gain nothing. Buffers are capped in bytes (`SendSpinProtocol.Buffer`)
 - 16-bit, 24-bit, or 32-bit signed PCM (negotiated via client hello)
 - Quality ladder (`QualityLadder`, shared): Opus, FLAC 16, FLAC 24, PCM 16, 24, 32, all at 48kHz.
   Settings has one Low/Normal/High choice for Wi-Fi and one for mobile data (Opus/FLAC/PCM); each
@@ -80,9 +80,25 @@ Bytes 13+:   Encoded audio frame
   needs a new AudioTrack and so cannot be gapless
 - Audio sample data is little-endian; header timestamps are big-endian
 
+### Clock Sync (`TimeSyncManager`)
+rc2 rules: bursts of at least 8 `client/time`, each sent only once the previous
+reply is in (matched by the echoed id); a reply missing for 1.5s ends the burst as
+invalid. Only a valid burst feeds the filter, once, with its lowest positive
+max_error. Bursts start at most 3s apart once converged.
+
+### Stream Clear
+`stream/clear` without `from_timestamp` flushes everything. With it
+(`SendSpinEngine.onStreamClearFrom`), only chunks timestamped at or after it go:
+the decode generation moves on but keeps that cutoff for its chunks
+(`partialCuts`), the decoder hands back and flushes what it holds, and
+`SyncAudioPlayer.clearFrom` drops the queued chunks past it. Audio already in the
+track still plays, and the overlap trim drops new audio up to where it ends.
+
 ### Client State (`client/state`)
 Reports client state to server:
-- `available`: boolean, true once the clock is synchronized
+- `available`: boolean, false only while another app holds the output (rc2: it
+  no longer means "clock synchronized"). With the player role active, the first
+  `client/state` of a connection waits until the time filter has a measurement
 - `player` (while the player role is active): `volume` 0-100, `muted`,
   `output_delay_ms`, `required_lead_time_ms`, `min_buffer_ms`,
   `supported_commands`, and `format` when a quality change overrides the
@@ -205,5 +221,5 @@ The CLI shows the canonical approach:
 
 ### Android Deviations from the Python Reference
 
-- **Sync correction**: follows the suggested strategy of the Sendspin `player@v1` spec ("Playback Synchronization") instead of the reference's proportional +/-4% rate. Outside a +/-100us dead band, `SyncAudioPlayer` drops or repeats one 21us step (1 frame at 48kHz) at most every 20ms (`CORRECTION_STEP_US`, `CORRECTION_INTERVAL_US`): about 0.1% speed change against the spec's +/-0.5% over 150ms, enough to absorb 1ms of error per second. When the smoothed error passes the +/-1ms floor (`SNAP_THRESHOLD_US`), it resyncs in one shot instead: drop the late leading frames, or insert silence if early. A start, an output that has run dry (an empty queue alone is not an underrun), and an error past 500ms on two consecutive readings (`REANCHOR_THRESHOLD_US`) all go through start gating, which drops the audio that is late and waits for audio that is early. The queue is never discarded for a sync error: the server does not resend.
+- **Sync correction**: follows the suggested strategy of the Sendspin `player@v1` spec ("Playback Synchronization") instead of the reference's proportional +/-4% rate. Outside a +/-100us dead band, `SyncAudioPlayer` drops or repeats one 21us step (1 frame at 48kHz) at most every 20ms (`CORRECTION_STEP_US`, `CORRECTION_INTERVAL_US`): about 0.1% speed change against the spec's +/-0.5% over 150ms, enough to absorb 1ms of error per second. When the smoothed error is past what that soft correction brings back inside +/-1ms in 10s (11.5ms, `SNAP_THRESHOLD_US`; rc2 says soft-correct when it can), it resyncs in one shot instead: drop the late leading frames, or insert silence if early. A start, an output that has run dry (an empty queue alone is not an underrun), and an error past 500ms on two consecutive readings (`REANCHOR_THRESHOLD_US`) all go through start gating, which drops the audio that is late and waits for audio that is early. The queue is never discarded for a sync error: the server does not resend.
 - **Audio output API**: `AudioTrack` in `MODE_STREAM` instead of `sounddevice`. DAC position is read via `AudioTrack.getTimestamp()` for sync-error measurement and start-gating. `AudioTimestamp.nanoTime` is already on the `System.nanoTime` clock and is used directly. Its readings jitter by about +/-0.65ms on a tablet, so the error is Kalman-smoothed (`SyncErrorFilter`) before it drives corrections. The track is kept fed with silence while idle or waiting to start: a track left to underrun freezes its timestamps.

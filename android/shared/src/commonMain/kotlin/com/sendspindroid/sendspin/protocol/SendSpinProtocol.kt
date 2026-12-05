@@ -82,7 +82,7 @@ object SendSpinProtocol {
         const val SAMPLE_RATE = 48000
 
         /**
-         * Candidate sample rates for PCM and FLAC, in Hz, up to 768 kHz. This
+         * Candidate sample rates for PCM and FLAC, in Hz, up to 384 kHz. This
          * is what the player is willing to try, not what it advertises: the
          * Android player probes the device's audio output (and, for FLAC, its
          * decoder) and offers the server only the rates that probe accepts.
@@ -94,9 +94,14 @@ object SendSpinProtocol {
          *
          * Buffers are capped in bytes (see [Buffer]), so a very high rate
          * holds fewer seconds of audio rather than more memory.
+         *
+         * Up to 384 kHz: aiosendspin (Music Assistant's server) skips every
+         * format declared above it, so higher entries only lengthen the hello.
+         * Through the mixer only rates up to its own are offered (see
+         * `SendSpin.getSupportedFormats`).
          */
         val SUPPORTED_SAMPLE_RATES: List<Int> = listOf(
-            768000, 705600, 384000, 352800, 192000, 176400, 96000, 88200, 48000, 44100
+            384000, 352800, 192000, 176400, 96000, 88200, 48000, 44100
         )
 
         const val CHANNELS = 2
@@ -118,17 +123,6 @@ object SendSpinProtocol {
         const val CHANNEL_COUNT = 2
     }
 
-    /**
-     * Time synchronization constants.
-     *
-     * Uses NTP-style best-of-N: send N packets, pick the one with lowest RTT.
-     * This filters out network jitter by selecting the measurement with least congestion.
-     */
-    object TimeSync {
-        const val INTERVAL_MS = 250L          // Wait between bursts until TimeSyncManager adapts it
-        const val BURST_COUNT = 10            // Send 10 packets per burst
-        const val BURST_DELAY_MS = 50L        // 50ms between burst packets
-    }
 
     /**
      * Buffer duration targets (seconds).
@@ -146,8 +140,8 @@ object SendSpinProtocol {
         /**
          * Ceiling on the `buffer_capacity` advertised to the server, in wire
          * bytes. At 48 kHz / 32-bit stereo the duration targets above come to
-         * 13 MB and never reach it; at 768 kHz / 32-bit stereo they would be
-         * 215 MB, so there the buffer holds about 8 s instead.
+         * 13 MB and never reach it; at 384 kHz / 32-bit stereo they would be
+         * 108 MB, so there the buffer holds about 16 s instead.
          */
         const val MAX_CAPACITY_BYTES = 48 * 1024 * 1024
 
