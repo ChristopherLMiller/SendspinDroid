@@ -640,6 +640,8 @@ class MainActivity : AppCompatActivity() {
                         onPlayPauseClick = { onPlayPauseClicked() },
                         onNextClick = { onNextClicked() },
                         onSwitchGroupClick = { onSwitchGroupClicked() },
+                        onShuffleClick = { onPlayModeClicked(PlaybackService.COMMAND_TOGGLE_SHUFFLE) },
+                        onRepeatClick = { onPlayModeClicked(PlaybackService.COMMAND_CYCLE_REPEAT) },
                         onAllowPairingClick = { onAllowPairingClicked() },
                         onVolumeChange = { volume ->
                             onVolumeChanged(volume)
@@ -1787,6 +1789,15 @@ class MainActivity : AppCompatActivity() {
         val controller = mediaController ?: return
         val command = SessionCommand(PlaybackService.COMMAND_SWITCH_GROUP, Bundle.EMPTY)
         controller.sendCustomCommand(command, Bundle.EMPTY)
+    }
+
+    /**
+     * Handles a shuffle or repeat button click. [action] asks the server for
+     * the next mode; the button changes once the server reports it.
+     */
+    private fun onPlayModeClicked(action: String) {
+        Log.d(TAG, "Play mode clicked: $action")
+        mediaController?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), Bundle.EMPTY)
     }
 
     /**

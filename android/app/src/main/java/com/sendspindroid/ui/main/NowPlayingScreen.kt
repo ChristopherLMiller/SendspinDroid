@@ -67,8 +67,11 @@ import com.sendspindroid.ui.adaptive.tvFocusRing
 import com.sendspindroid.ui.main.components.AlbumArtCard
 import com.sendspindroid.ui.main.components.ConnectionProgress
 import com.sendspindroid.ui.main.components.GroupAndFormatLine
+import com.sendspindroid.ui.main.components.PlayModes
 import com.sendspindroid.ui.main.components.PlaybackControls
 import com.sendspindroid.ui.main.components.ReconnectingBanner
+import com.sendspindroid.ui.main.components.RepeatButton
+import com.sendspindroid.ui.main.components.ShuffleButton
 import com.sendspindroid.ui.main.components.TrackProgressBar
 import com.sendspindroid.ui.main.components.TvTrackProgressBar
 import com.sendspindroid.ui.main.components.VolumeSlider
@@ -90,6 +93,8 @@ fun NowPlayingScreen(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    onShuffleClick: () -> Unit,
+    onRepeatClick: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onMuteToggle: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -117,6 +122,8 @@ fun NowPlayingScreen(
     val pairingGestureRequested by viewModel.pairingGestureRequested.collectAsStateWithLifecycle()
     val lastPairingOutcome by PairedServers.lastOutcome.collectAsStateWithLifecycle()
     val streamFormat by PlaybackService.streamFormat.collectAsStateWithLifecycle()
+    val controllerState by PlaybackService.controllerState.collectAsStateWithLifecycle()
+    val modes = PlayModes.of(controllerState, onShuffleClick, onRepeatClick)
 
     // Don't show buffering spinner when paused -- SendSpin's audio stream stops on
     // pause, so Media3 reports STATE_BUFFERING even though the user intentionally paused.
@@ -210,7 +217,8 @@ fun NowPlayingScreen(
                     onPreviousClick = onPreviousClick,
                     onPlayPauseClick = onPlayPauseClick,
                     onNextClick = onNextClick,
-                    onSwitchGroupClick = onSwitchGroupClick
+                    onSwitchGroupClick = onSwitchGroupClick,
+                    modes = modes
                 )
             }
             // TV: cinematic layout
@@ -233,6 +241,7 @@ fun NowPlayingScreen(
                     onPlayPauseClick = onPlayPauseClick,
                     onNextClick = onNextClick,
                     onSwitchGroupClick = onSwitchGroupClick,
+                    modes = modes,
                     seekable = seekable && controlsEnabled,
                     onSeek = onSeek
                 )
@@ -257,6 +266,7 @@ fun NowPlayingScreen(
                     onPlayPauseClick = onPlayPauseClick,
                     onNextClick = onNextClick,
                     onSwitchGroupClick = onSwitchGroupClick,
+                    modes = modes,
                     onVolumeChange = onVolumeChange,
                     muted = muted,
                     onMuteToggle = onMuteToggle,
@@ -286,6 +296,7 @@ fun NowPlayingScreen(
                     onPlayPauseClick = onPlayPauseClick,
                     onNextClick = onNextClick,
                     onSwitchGroupClick = onSwitchGroupClick,
+                    modes = modes,
                     onVolumeChange = onVolumeChange,
                     muted = muted,
                     onMuteToggle = onMuteToggle,
@@ -344,6 +355,7 @@ private fun NowPlayingPortrait(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    modes: PlayModes = PlayModes(),
     onVolumeChange: (Float) -> Unit,
     muted: Boolean = false,
     onMuteToggle: () -> Unit = {},
@@ -469,6 +481,7 @@ private fun NowPlayingPortrait(
                 showSecondaryRow = true,
                 isSwitchGroupEnabled = controlsEnabled,
                 onSwitchGroupClick = onSwitchGroupClick,
+                modes = modes,
                 playButtonSize = AdaptiveDefaults.playButtonSize(controlsFormFactor),
                 controlButtonSize = AdaptiveDefaults.controlButtonSize(controlsFormFactor)
             )
@@ -513,6 +526,7 @@ private fun NowPlayingLandscape(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    modes: PlayModes = PlayModes(),
     onVolumeChange: (Float) -> Unit,
     muted: Boolean = false,
     onMuteToggle: () -> Unit = {},
@@ -637,6 +651,7 @@ private fun NowPlayingLandscape(
                     onNextClick = onNextClick,
                     isSwitchGroupEnabled = controlsEnabled,
                     onSwitchGroupClick = onSwitchGroupClick,
+                    modes = modes,
                     playButtonSize = AdaptiveDefaults.playButtonSize(controlsFormFactor),
                     controlButtonSize = AdaptiveDefaults.controlButtonSize(controlsFormFactor),
                     secondaryInline = compactHeight
@@ -683,6 +698,7 @@ private fun NowPlayingTv(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    modes: PlayModes = PlayModes(),
     seekable: Boolean = false,
     onSeek: (Long) -> Unit = {},
     modifier: Modifier = Modifier
@@ -828,12 +844,17 @@ private fun NowPlayingTv(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Secondary Controls Row: Switch Group
+                // Secondary Controls Row: Shuffle, Switch Group, Repeat
                 val secondarySize = AdaptiveDefaults.secondaryButtonSize(formFactor)
                 Row(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (modes.shuffle != null) {
+                        ShuffleButton(modes, controlsEnabled, size = secondarySize, iconSize = 24.dp)
+                        Spacer(modifier = Modifier.width(16.dp))
+                    }
+
                     // Switch Group
                     FilledTonalIconButton(
                         onClick = onSwitchGroupClick,
@@ -847,6 +868,11 @@ private fun NowPlayingTv(
                             contentDescription = stringResource(R.string.accessibility_switch_group_button),
                             modifier = Modifier.size(24.dp)
                         )
+                    }
+
+                    if (modes.repeat != null) {
+                        Spacer(modifier = Modifier.width(16.dp))
+                        RepeatButton(modes, controlsEnabled, size = secondarySize, iconSize = 24.dp)
                     }
                 }
             }

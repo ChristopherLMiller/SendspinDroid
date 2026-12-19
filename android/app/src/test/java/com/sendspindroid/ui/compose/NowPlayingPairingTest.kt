@@ -61,6 +61,8 @@ class NowPlayingPairingTest {
                         onPlayPauseClick = {},
                         onNextClick = {},
                         onSwitchGroupClick = {},
+                        onShuffleClick = {},
+                        onRepeatClick = {},
                         onVolumeChange = {},
                         onMuteToggle = {},
                         onSeek = {},

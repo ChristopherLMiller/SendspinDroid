@@ -79,6 +79,8 @@ class TvAppShellFocusTest {
                         onPlayPauseClick = {},
                         onNextClick = {},
                         onSwitchGroupClick = {},
+                        onShuffleClick = {},
+                        onRepeatClick = {},
                         onVolumeChange = {},
                         onMuteToggle = {},
                         onSeek = {},

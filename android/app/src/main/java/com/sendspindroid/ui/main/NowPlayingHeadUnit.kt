@@ -1,6 +1,7 @@
 package com.sendspindroid.ui.main
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -37,6 +37,9 @@ import com.sendspindroid.ui.adaptive.FormFactor
 import com.sendspindroid.sendspin.protocol.StreamFormat
 import com.sendspindroid.ui.main.components.AlbumArtCard
 import com.sendspindroid.ui.main.components.GroupAndFormatLine
+import com.sendspindroid.ui.main.components.PlayModes
+import com.sendspindroid.ui.main.components.RepeatButton
+import com.sendspindroid.ui.main.components.ShuffleButton
 import com.sendspindroid.ui.main.components.TvTrackProgressBar
 
 /**
@@ -45,7 +48,7 @@ import com.sendspindroid.ui.main.components.TvTrackProgressBar
  * Vertical layout optimized for glanceable car use:
  * - Large album art at top
  * - Track info + visual progress bar with time labels
- * - Single row of 4 oversized controls: shuffle, prev, play, next
+ * - Single row of oversized controls: shuffle, prev, play, next, repeat, switch group
  */
 @Composable
 fun NowPlayingHeadUnit(
@@ -65,6 +68,7 @@ fun NowPlayingHeadUnit(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    modes: PlayModes = PlayModes(),
     modifier: Modifier = Modifier
 ) {
     val formFactor = FormFactor.HEADUNIT
@@ -145,11 +149,12 @@ fun NowPlayingHeadUnit(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Playback Controls -- single row: shuffle, prev, PLAY, next
+        // Playback Controls -- single row: shuffle, prev, PLAY, next, repeat, switch group
         HeadUnitControls(
             isPlaying = isPlaying,
             controlsEnabled = controlsEnabled,
             accentColor = accentColor,
+            modes = modes,
             onSwitchGroupClick = onSwitchGroupClick,
             onPreviousClick = onPreviousClick,
             onPlayPauseClick = onPlayPauseClick,
@@ -161,14 +166,16 @@ fun NowPlayingHeadUnit(
 }
 
 /**
- * Head unit control row: shuffle - prev - PLAY - next
- * All in a single row with oversized touch targets.
+ * Head unit control row: shuffle - prev - PLAY - next - repeat - switch group
+ * All in a single row with oversized touch targets. Where the screen is too
+ * narrow for that, shuffle, switch group and repeat get a row of their own.
  */
 @Composable
 private fun HeadUnitControls(
     isPlaying: Boolean,
     controlsEnabled: Boolean,
     accentColor: Color?,
+    modes: PlayModes,
     onSwitchGroupClick: () -> Unit,
     onPreviousClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
@@ -183,27 +190,35 @@ private fun HeadUnitControls(
     val secondaryIconSize = 24.dp
     val buttonAccent = accentColor ?: MaterialTheme.colorScheme.primary
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Shuffle / Switch Group
+    val gap = 10.dp
+
+    val switchGroup: @Composable () -> Unit = {
         IconButton(
             onClick = onSwitchGroupClick,
             enabled = controlsEnabled,
             modifier = Modifier.size(secondarySize)
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_shuffle),
+                painter = painterResource(R.drawable.ic_speaker_group),
                 contentDescription = stringResource(R.string.accessibility_switch_group_button),
                 modifier = Modifier.size(secondaryIconSize),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-
-        Spacer(modifier = Modifier.width(10.dp))
-
+    }
+    val shuffle: @Composable () -> Unit = {
+        ShuffleButton(
+            modes, controlsEnabled,
+            size = secondarySize, iconSize = secondaryIconSize, accent = buttonAccent
+        )
+    }
+    val repeat: @Composable () -> Unit = {
+        RepeatButton(
+            modes, controlsEnabled,
+            size = secondarySize, iconSize = secondaryIconSize, accent = buttonAccent
+        )
+    }
+    val transport: @Composable () -> Unit = {
         // Previous
         IconButton(
             onClick = onPreviousClick,
@@ -217,8 +232,6 @@ private fun HeadUnitControls(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-
-        Spacer(modifier = Modifier.width(10.dp))
 
         // Play/Pause - accent colored, largest button
         FilledIconButton(
@@ -240,8 +253,6 @@ private fun HeadUnitControls(
             )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
-
         // Next
         IconButton(
             onClick = onNextClick,
@@ -254,6 +265,40 @@ private fun HeadUnitControls(
                 modifier = Modifier.size(transportIconSize),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val singleRowWidth = playSize + transportSize * 2 + gap * 2 +
+            (secondarySize + gap) * (modes.count + 1)
+        val singleRow = singleRowWidth <= maxWidth
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(gap)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(gap),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (singleRow) shuffle()
+                transport()
+                if (singleRow) {
+                    repeat()
+                    switchGroup()
+                }
+            }
+            if (!singleRow) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    shuffle()
+                    switchGroup()
+                    repeat()
+                }
+            }
         }
     }
 }

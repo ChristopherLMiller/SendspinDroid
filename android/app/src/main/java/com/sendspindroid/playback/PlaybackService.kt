@@ -71,6 +71,7 @@ import com.sendspindroid.sendspin.pairing.PairedServers
 import com.sendspindroid.sendspin.pairing.PairingCodeFormat
 import com.sendspindroid.sendspin.protocol.AdmissionState
 import com.sendspindroid.sendspin.protocol.ColorState
+import com.sendspindroid.sendspin.protocol.ControllerState
 import com.sendspindroid.sendspin.protocol.StreamFormat
 import com.sendspindroid.sendspin.protocol.TrackMetadata
 import com.sendspindroid.sendspin.SendSpinEndpoint
@@ -504,6 +505,11 @@ class PlaybackService : MediaLibraryService() {
         private val _serverColors = MutableStateFlow<ColorState?>(null)
         val serverColors: StateFlow<ColorState?> = _serverColors.asStateFlow()
 
+        // The server's controller state, for Now Playing's shuffle and repeat
+        // buttons. In-process, like the colors.
+        private val _controllerState = MutableStateFlow<ControllerState?>(null)
+        val controllerState: StateFlow<ControllerState?> = _controllerState.asStateFlow()
+
         // The format of the stream being played, or of the last one while the
         // connection lasts, for Now Playing. In-process, like the colors.
         private val _streamFormat = MutableStateFlow<StreamFormat?>(null)
@@ -573,6 +579,8 @@ class PlaybackService : MediaLibraryService() {
         const val COMMAND_NEXT = "com.sendspindroid.NEXT"
         const val COMMAND_PREVIOUS = "com.sendspindroid.PREVIOUS"
         const val COMMAND_SWITCH_GROUP = "com.sendspindroid.SWITCH_GROUP"
+        const val COMMAND_TOGGLE_SHUFFLE = "com.sendspindroid.TOGGLE_SHUFFLE"
+        const val COMMAND_CYCLE_REPEAT = "com.sendspindroid.CYCLE_REPEAT"
         const val COMMAND_GET_STATS = "com.sendspindroid.GET_STATS"
         const val COMMAND_ALLOW_PAIRING = "com.sendspindroid.ALLOW_PAIRING"
 
@@ -923,13 +931,16 @@ class PlaybackService : MediaLibraryService() {
     private var clientObserver: Job? = null
 
     /** Follow [client]'s connection, controller state and colors. One client at a time. */
+    @OptIn(UnstableApi::class)
     private fun observeClient(client: SendSpin) {
         clientObserver?.cancel()
         clientObserver = serviceScope.launch {
             // The media session offers only what the server's controller state allows.
             launch {
                 client.controllerState.collect { state ->
+                    _controllerState.value = state
                     sendSpinPlayer?.updateControllerState(state)
+                    mediaSession?.setMediaButtonPreferences(ModeButtons.build(this@PlaybackService, state))
                 }
             }
             launch { client.colorState.collect { _serverColors.value = it } }
@@ -1017,6 +1028,7 @@ class PlaybackService : MediaLibraryService() {
                 _playbackState.value = _playbackState.value.withConnectionEnded()
                 _artistArtwork.value = null
                 _serverColors.value = null
+                _controllerState.value = null
                 _streamFormat.value = null
                 localPausePending = false
                 mainHandler.removeCallbacks(localPauseTimeout)
@@ -3337,6 +3349,8 @@ class PlaybackService : MediaLibraryService() {
                 .add(SessionCommand(COMMAND_NEXT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_PREVIOUS, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SWITCH_GROUP, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_TOGGLE_SHUFFLE, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_CYCLE_REPEAT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_GET_STATS, Bundle.EMPTY))
                 .apply { if (isOwnApp(controller)) add(SessionCommand(COMMAND_ALLOW_PAIRING, Bundle.EMPTY)) }
                 .add(SessionCommand(COMMAND_SET_SEARCH_FOR_SERVERS, Bundle.EMPTY))
@@ -3481,6 +3495,19 @@ class PlaybackService : MediaLibraryService() {
                 COMMAND_SWITCH_GROUP -> {
                     Log.d(TAG, "Switch group command received")
                     sendSpinClient?.switchGroup()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                // The buttons change once the server reports the new mode.
+                COMMAND_TOGGLE_SHUFFLE -> {
+                    val client = sendSpinClient
+                    ModeButtons.nextShuffle(client?.controllerState?.value)?.let { client?.setShuffle(it) }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+
+                COMMAND_CYCLE_REPEAT -> {
+                    val client = sendSpinClient
+                    ModeButtons.nextRepeat(client?.controllerState?.value)?.let { client?.setRepeatMode(it) }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
 

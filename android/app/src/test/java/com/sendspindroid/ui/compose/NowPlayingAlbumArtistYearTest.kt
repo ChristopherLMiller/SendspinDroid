@@ -48,6 +48,8 @@ class NowPlayingAlbumArtistYearTest {
                         onPlayPauseClick = {},
                         onNextClick = {},
                         onSwitchGroupClick = {},
+                        onShuffleClick = {},
+                        onRepeatClick = {},
                         onVolumeChange = {},
                         onMuteToggle = {},
                         onSeek = {},

@@ -2,6 +2,7 @@ package com.sendspindroid.ui.main.components
 
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,10 +28,13 @@ import com.sendspindroid.R
 import com.sendspindroid.ui.adaptive.tvFocusRing
 import com.sendspindroid.ui.theme.SendSpinTheme
 
+private val SECONDARY_GAP = 12.dp
+
 /**
  * Main playback controls: Previous, Play/Pause, Next buttons.
- * Plus optional secondary row with Switch Group, which [secondaryInline]
- * puts at the end of the main row instead, where height is short.
+ * Plus optional secondary row with Shuffle, Switch Group and Repeat, which
+ * [secondaryInline] puts at the end of the main row instead, where height is
+ * short, as long as [modes]' buttons fit the width there.
  */
 @Composable
 fun PlaybackControls(
@@ -44,6 +48,7 @@ fun PlaybackControls(
     secondaryInline: Boolean = false,
     isSwitchGroupEnabled: Boolean = false,
     onSwitchGroupClick: () -> Unit = {},
+    modes: PlayModes = PlayModes(),
     playButtonSize: Dp = 72.dp,
     controlButtonSize: Dp = 56.dp,
     buttonGap: Dp = 16.dp,
@@ -65,94 +70,120 @@ fun PlaybackControls(
         }
     }
 
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        // Main Controls Row
-        Row(
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Derived icon sizes
-            val playIconSize = playButtonSize * 0.67f
-            val controlIconSize = controlButtonSize * 0.5f
-
-            // Previous Button
-            FilledTonalIconButton(
-                onClick = onPreviousClick,
-                enabled = isEnabled,
-                modifier = Modifier
-                    .size(controlButtonSize)
-                    .tvFocusRing(shape = CircleShape)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_previous),
-                    contentDescription = stringResource(R.string.accessibility_previous_button),
-                    modifier = Modifier.size(controlIconSize)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(buttonGap))
-
-            // Play/Pause Button (larger, filled)
-            FilledIconButton(
-                onClick = onPlayPauseClick,
-                enabled = isEnabled,
-                modifier = Modifier
-                    .size(playButtonSize)
-                    .tvFocusRing(focusRequester = playFocusRequester, shape = CircleShape),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
-            ) {
-                Icon(
-                    painter = painterResource(
-                        if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-                    ),
-                    contentDescription = stringResource(
-                        if (isPlaying) R.string.accessibility_pause_button
-                        else R.string.accessibility_play_button
-                    ),
-                    modifier = Modifier.size(playIconSize)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(buttonGap))
-
-            // Next Button
-            FilledTonalIconButton(
-                onClick = onNextClick,
-                enabled = isEnabled,
-                modifier = Modifier
-                    .size(controlButtonSize)
-                    .tvFocusRing(shape = CircleShape)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_skip_next),
-                    contentDescription = stringResource(R.string.accessibility_next_button),
-                    modifier = Modifier.size(controlIconSize)
-                )
-            }
-
-            if (showSecondaryRow && secondaryInline) {
-                Spacer(modifier = Modifier.width(buttonGap))
-                switchGroupButton()
-            }
+    val secondaryButtons: @Composable () -> Unit = {
+        if (modes.shuffle != null) {
+            ShuffleButton(modes, isEnabled)
+            Spacer(modifier = Modifier.width(SECONDARY_GAP))
         }
+        switchGroupButton()
+        if (modes.repeat != null) {
+            Spacer(modifier = Modifier.width(SECONDARY_GAP))
+            RepeatButton(modes, isEnabled)
+        }
+    }
 
-        // Secondary Row (only when enabled)
-        if (showSecondaryRow && !secondaryInline) {
-            Spacer(modifier = Modifier.height(12.dp))
-
+    val controls: @Composable (Modifier, Boolean) -> Unit = { controlsModifier, inline ->
+        Column(
+            modifier = controlsModifier,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Main Controls Row
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                switchGroupButton()
+                // Derived icon sizes
+                val playIconSize = playButtonSize * 0.67f
+                val controlIconSize = controlButtonSize * 0.5f
+
+                // Previous Button
+                FilledTonalIconButton(
+                    onClick = onPreviousClick,
+                    enabled = isEnabled,
+                    modifier = Modifier
+                        .size(controlButtonSize)
+                        .tvFocusRing(shape = CircleShape)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_skip_previous),
+                        contentDescription = stringResource(R.string.accessibility_previous_button),
+                        modifier = Modifier.size(controlIconSize)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(buttonGap))
+
+                // Play/Pause Button (larger, filled)
+                FilledIconButton(
+                    onClick = onPlayPauseClick,
+                    enabled = isEnabled,
+                    modifier = Modifier
+                        .size(playButtonSize)
+                        .tvFocusRing(focusRequester = playFocusRequester, shape = CircleShape),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                        ),
+                        contentDescription = stringResource(
+                            if (isPlaying) R.string.accessibility_pause_button
+                            else R.string.accessibility_play_button
+                        ),
+                        modifier = Modifier.size(playIconSize)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(buttonGap))
+
+                // Next Button
+                FilledTonalIconButton(
+                    onClick = onNextClick,
+                    enabled = isEnabled,
+                    modifier = Modifier
+                        .size(controlButtonSize)
+                        .tvFocusRing(shape = CircleShape)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_skip_next),
+                        contentDescription = stringResource(R.string.accessibility_next_button),
+                        modifier = Modifier.size(controlIconSize)
+                    )
+                }
+
+                if (showSecondaryRow && inline) {
+                    Spacer(modifier = Modifier.width(buttonGap))
+                    secondaryButtons()
+                }
+            }
+
+            // Secondary Row (only when enabled)
+            if (showSecondaryRow && !inline) {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    secondaryButtons()
+                }
             }
         }
+    }
+
+    // Measured only where the width decides: BoxWithConstraints composes its
+    // content late, after a TV has asked for focus on Play.
+    if (secondaryInline && modes.count > 0) {
+        BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.TopCenter) {
+            val inlineWidth = playButtonSize + controlButtonSize * 2 + buttonGap * 3 +
+                48.dp + (48.dp + SECONDARY_GAP) * modes.count
+            controls(Modifier, inlineWidth <= maxWidth)
+        }
+    } else {
+        controls(modifier, secondaryInline)
     }
 }
 

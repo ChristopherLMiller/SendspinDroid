@@ -70,6 +70,8 @@ import com.sendspindroid.ui.theme.ServerColorTheme
  * @param onPlayPauseClick Playback: play/pause toggle
  * @param onNextClick Playback: next track
  * @param onSwitchGroupClick Switch playback group
+ * @param onShuffleClick Turn shuffle on or off
+ * @param onRepeatClick Go to the next repeat mode
  * @param onVolumeChange Volume slider callback (0-1 range)
  * @param onMuteToggle Volume slider mute button callback
  * @param onSeek Progress bar scrub released at a position in milliseconds
@@ -89,6 +91,8 @@ fun AppShell(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    onShuffleClick: () -> Unit,
+    onRepeatClick: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onMuteToggle: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -117,6 +121,8 @@ fun AppShell(
                     onPlayPauseClick = onPlayPauseClick,
                     onNextClick = onNextClick,
                     onSwitchGroupClick = onSwitchGroupClick,
+                    onShuffleClick = onShuffleClick,
+                    onRepeatClick = onRepeatClick,
                     onVolumeChange = onVolumeChange,
                     onMuteToggle = onMuteToggle,
                     onSeek = onSeek,
@@ -157,6 +163,8 @@ fun AppShell(
                 onPlayPauseClick = onPlayPauseClick,
                 onNextClick = onNextClick,
                 onSwitchGroupClick = onSwitchGroupClick,
+                onShuffleClick = onShuffleClick,
+                onRepeatClick = onRepeatClick,
                 onVolumeChange = onVolumeChange,
                 onMuteToggle = onMuteToggle,
                 onSeek = onSeek,
@@ -235,6 +243,8 @@ private fun ConnectedShell(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onSwitchGroupClick: () -> Unit,
+    onShuffleClick: () -> Unit,
+    onRepeatClick: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onMuteToggle: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -367,6 +377,8 @@ private fun ConnectedShell(
             onPlayPauseClick = onPlayPauseClick,
             onNextClick = onNextClick,
             onSwitchGroupClick = onSwitchGroupClick,
+            onShuffleClick = onShuffleClick,
+            onRepeatClick = onRepeatClick,
             onVolumeChange = onVolumeChange,
             onMuteToggle = onMuteToggle,
             onSeek = onSeek,

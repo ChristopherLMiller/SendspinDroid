@@ -61,6 +61,8 @@ class NowPlayingFitTest {
                         onPlayPauseClick = {},
                         onNextClick = {},
                         onSwitchGroupClick = {},
+                        onShuffleClick = {},
+                        onRepeatClick = {},
                         onVolumeChange = {},
                         onMuteToggle = {},
                         onSeek = {},

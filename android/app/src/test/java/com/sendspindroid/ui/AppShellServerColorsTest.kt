@@ -72,6 +72,8 @@ class AppShellServerColorsTest {
                         onPlayPauseClick = {},
                         onNextClick = {},
                         onSwitchGroupClick = {},
+                        onShuffleClick = {},
+                        onRepeatClick = {},
                         onVolumeChange = {},
                         onMuteToggle = {},
                         onSeek = {},
