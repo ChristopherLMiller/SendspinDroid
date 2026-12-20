@@ -3,8 +3,11 @@ package com.sendspindroid.playback
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
+import androidx.media3.session.MediaSession
 import androidx.preference.PreferenceManager
 import com.sendspindroid.UnifiedServerRepository
 import com.sendspindroid.UserSettings
@@ -16,6 +19,7 @@ import com.sendspindroid.model.LocalConnection
 import com.sendspindroid.model.UnifiedServer
 import com.sendspindroid.sendspin.SendSpin
 import com.sendspindroid.sendspin.SendSpinEndpoint
+import com.sendspindroid.sendspin.protocol.ControllerState
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockkConstructor
@@ -63,6 +67,7 @@ class PlaybackServiceStartConnectTest {
         isDefaultServer = true,
     )
     private val clientState = MutableStateFlow<TransportState>(TransportState.Idle)
+    private val controllerState = MutableStateFlow<ControllerState?>(null)
     private var controller: ServiceController<PlaybackService>? = null
 
     @Before
@@ -76,6 +81,10 @@ class PlaybackServiceStartConnectTest {
         every { UnifiedServerRepository.addDiscoveredServer(any(), any(), any()) } just runs
         mockkConstructor(SendSpin::class)
         every { anyConstructed<SendSpin>().connectionState } returns clientState
+        every { anyConstructed<SendSpin>().isConnected } answers { clientState.value is TransportState.Ready }
+        every { anyConstructed<SendSpin>().controllerState } returns controllerState
+        every { anyConstructed<SendSpin>().play() } just runs
+        every { anyConstructed<SendSpin>().pause() } just runs
         every { anyConstructed<SendSpin>().connect(any<SendSpinEndpoint>()) } answers {
             clientState.value = TransportState.Connecting
         }
@@ -314,6 +323,146 @@ class PlaybackServiceStartConnectTest {
         idle()
 
         assertEquals(ReconnectStatus.Idle, PlaybackService.reconnectStatus.value)
+    }
+
+    // ---- started by a car, with the app closed ----
+
+    /** The service as a car's bind leaves it: created, and never started. */
+    private fun boundByCar(): PlaybackService {
+        val created = Robolectric.buildService(PlaybackService::class.java).create()
+        controller = created
+        idle()
+        return created.get()
+    }
+
+    private fun openLibrary(service: PlaybackService, packageName: String) {
+        val browser = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            packageName, 0, Process.myUid() + 1, 0, 0, false, Bundle.EMPTY, true,
+        )
+        service.LibraryCallback().onGetLibraryRoot(service.onGetSession(browser)!!, browser, null)
+        idle()
+    }
+
+    private fun play(service: PlaybackService) {
+        service.onGetSession(
+            MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                "com.example", 0, Process.myUid() + 1, 0, 0, false, Bundle.EMPTY, true,
+            )
+        )!!.player.play()
+        idle()
+    }
+
+    private fun serverIsReady() {
+        clientState.value = TransportState.Ready
+        idle()
+        controllerState.value = ControllerState(supportedCommands = listOf("play", "pause"))
+        idle()
+    }
+
+    @Test
+    fun `opening the app in Android Auto connects, and does not play unasked`() {
+        searchForServers(true)
+        val service = boundByCar()
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+        assertEquals(defaultServer.id, attempting()?.serverId)
+        firstAttempt()
+        serverIsReady()
+
+        verify(exactly = 0) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `opening the app in Android Auto while advertising dials the saved server`() {
+        searchForServers(false)
+        val service = boundByCar()
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+
+        assertEquals(defaultServer.id, attempting()?.serverId)
+    }
+
+    @Test
+    fun `another app browsing does not connect`() {
+        searchForServers(true)
+
+        openLibrary(boundByCar(), "com.example.browser")
+
+        assertEquals(ReconnectStatus.Idle, PlaybackService.reconnectStatus.value)
+    }
+
+    @Test
+    fun `with no default the saved server used last is connected to`() {
+        searchForServers(true)
+        every { UnifiedServerRepository.getDefaultServer() } returns null
+        val old = UnifiedServer(id = "old", name = "Old", lastConnectedMs = 1, local = LocalConnection("10.0.0.1:8927"))
+        val recent = UnifiedServer(id = "recent", name = "Recent", lastConnectedMs = 2, local = LocalConnection("10.0.0.2:8927"))
+        every { UnifiedServerRepository.savedServers } returns MutableStateFlow(listOf(old, recent))
+
+        openLibrary(boundByCar(), "com.google.android.projection.gearhead")
+
+        assertEquals("recent", attempting()?.serverId)
+    }
+
+    @Test
+    fun `play with no server connects and plays once the server takes it`() {
+        searchForServers(true)
+        val service = boundByCar()
+
+        play(service)
+        assertEquals(defaultServer.id, attempting()?.serverId)
+        firstAttempt()
+        clientState.value = TransportState.Ready
+        idle()
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+        serverIsReady()
+
+        verify(exactly = 1) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `Android Auto's autoplay during the connection it started is played`() {
+        searchForServers(true)
+        val service = boundByCar()
+        openLibrary(service, "com.google.android.projection.gearhead")
+        firstAttempt()
+
+        play(service)
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+        serverIsReady()
+
+        verify(exactly = 1) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `a play the connected server does not take yet is sent when it does`() {
+        searchForServers(true)
+        val service = boundByCar()
+        openLibrary(service, "com.google.android.projection.gearhead")
+        firstAttempt()
+        clientState.value = TransportState.Ready
+        controllerState.value = ControllerState()
+        idle()
+
+        play(service)
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+        serverIsReady()
+
+        verify(exactly = 1) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `a play long past is not sent to a server reached later`() {
+        searchForServers(true)
+        val service = boundByCar()
+        play(service)
+        firstAttempt()
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+
+        idleFor(3 * 60 * 1000L)
+        serverIsReady()
+
+        verify(exactly = 0) { anyConstructed<SendSpin>().play() }
     }
 
     // ---- the wake lock ----

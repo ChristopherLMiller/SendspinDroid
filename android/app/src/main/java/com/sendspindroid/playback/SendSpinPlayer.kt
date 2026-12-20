@@ -104,7 +104,8 @@ class SendSpinPlayer : Player {
     private var currentTimeline: Timeline = Timeline.EMPTY
 
     // Latest controller state from the server. Null until one arrives, and
-    // nothing the server carries out is offered until then.
+    // nothing the server carries out is offered until then, except play: with
+    // no server it makes PlaybackService connect to one and play when it can.
     private var controllerState: ControllerState? = null
 
     // ========================================================================
@@ -901,7 +902,10 @@ class SendSpinPlayer : Player {
     @Suppress("DEPRECATION")
     override fun getAvailableCommands(): Player.Commands {
         return Player.Commands.Builder()
-            .addIf(Player.COMMAND_PLAY_PAUSE, supports("play") || supports("pause"))
+            .addIf(
+                Player.COMMAND_PLAY_PAUSE,
+                controllerState == null || supports("play") || supports("pause")
+            )
             .addIf(Player.COMMAND_SEEK_TO_NEXT, supports("next"))
             .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, supports("previous"))
             .addIf(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, isCurrentMediaItemSeekable)

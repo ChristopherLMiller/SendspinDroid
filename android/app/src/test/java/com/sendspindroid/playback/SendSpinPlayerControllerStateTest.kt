@@ -43,8 +43,9 @@ class SendSpinPlayerControllerStateTest {
     private fun offered() = serverCommands.filter { player.isCommandAvailable(it) }
 
     @Test
-    fun `no server command is offered before a controller state arrives`() {
-        assertEquals(emptyList<Int>(), offered())
+    fun `only play is offered before a controller state arrives`() {
+        // Play with no server connects to one.
+        assertEquals(listOf(Player.COMMAND_PLAY_PAUSE), offered())
 
         // The role was dropped: the handler publishes an empty state.
         player.updateControllerState(ControllerState())
@@ -82,7 +83,7 @@ class SendSpinPlayerControllerStateTest {
         verify(exactly = 2) { listener.onAvailableCommandsChanged(any()) }
 
         player.updateControllerState(null)
-        assertEquals(emptyList<Int>(), offered())
+        assertEquals(listOf(Player.COMMAND_PLAY_PAUSE), offered())
     }
 
     @Test

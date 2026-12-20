@@ -466,6 +466,12 @@ class PlaybackService : MediaLibraryService() {
     private var localPausePending = false
     private val localPauseTimeout = Runnable { onLocalPauseTimedOut() }
 
+    // Play was asked for before there was a server to ask: sent once one is
+    // connected and takes it. Forgotten after [PLAY_ON_CONNECT_TIMEOUT_MS], so
+    // a server reached much later does not start playing unasked. Main thread.
+    private var playOnConnect = false
+    private val playOnConnectTimeout = Runnable { playOnConnect = false }
+
     private val backOffMobileDataCheck = Runnable {
         val state = coordinator.networkState.value
         if (state.isConnected && !state.onMobileData) sendSpinClient?.onBackOffMobileData()
@@ -537,6 +543,16 @@ class PlaybackService : MediaLibraryService() {
         // How long a pause asked for here waits for the server's paused state
         // before the output goes on again
         private const val LOCAL_PAUSE_TIMEOUT_MS = 3000L
+
+        // How long a play asked for with no server connected stays wanted.
+        private const val PLAY_ON_CONNECT_TIMEOUT_MS = 2 * 60 * 1000L
+
+        // The apps that show this one on a car's screen: Android Auto, and
+        // the media app of Android Automotive.
+        private val CAR_PACKAGES = setOf(
+            "com.google.android.projection.gearhead",
+            "com.android.car.media",
+        )
 
         // How long the device must stay off mobile data before a connection
         // made over it moves to the Wi-Fi quality
@@ -941,6 +957,7 @@ class PlaybackService : MediaLibraryService() {
                     _controllerState.value = state
                     sendSpinPlayer?.updateControllerState(state)
                     mediaSession?.setMediaButtonPreferences(ModeButtons.build(this@PlaybackService, state))
+                    sendPlayOnConnect()
                 }
             }
             launch { client.colorState.collect { _serverColors.value = it } }
@@ -1002,6 +1019,8 @@ class PlaybackService : MediaLibraryService() {
 
                 // Broadcast connection state to controllers (MainActivity)
                 broadcastConnectionState(STATE_CONNECTED, serverName)
+
+                sendPlayOnConnect()
             }
             state is TransportState.Idle && prevSendSpinState !is TransportState.Idle -> {
                 Log.d(TAG, "Disconnected from server")
@@ -2795,9 +2814,22 @@ class PlaybackService : MediaLibraryService() {
      * good, take it back: that makes the client available again, before the
      * play command reaches the server. False when it cannot be taken back
      * (a phone call): nothing could play, so the command is not sent.
+     *
+     * With no server connected, as when a car starts the service with the app
+     * closed, connect to one and play once it can. The same for a server that
+     * has connected but does not take a play yet: Android Auto asks once, as
+     * the car connects, when it is set to start music by itself.
      */
     private fun onUserPlay(): Boolean {
         val client = sendSpinClient ?: return true
+        val takesPlay = client.isConnected &&
+            client.controllerState.value?.supportedCommands?.contains("play") == true
+        if (!takesPlay && _playbackState.value.playbackState != PlaybackStateType.PLAYING) {
+            playOnConnect = true
+            mainHandler.removeCallbacks(playOnConnectTimeout)
+            mainHandler.postDelayed(playOnConnectTimeout, PLAY_ON_CONNECT_TIMEOUT_MS)
+            connectToUsualServer("play asked for")
+        }
         if (!otherAppHoldsOutput) return true
         if (!AudioInterruptionPolicy.mayTakeFocus(
                 userRequest = true, unavailable = true, playerRoleActive = client.playerRoleActive)
@@ -2816,6 +2848,7 @@ class PlaybackService : MediaLibraryService() {
      * through start gating, so it comes back in sync with the group.
      */
     private fun onUserPause() {
+        cancelPlayOnConnect()
         if (sendSpinClient?.isConnected != true) return
         if (_playbackState.value.playbackState != PlaybackStateType.PLAYING) return
         Log.i(TAG, "Pause asked here: stopping the output ahead of the server")
@@ -2823,6 +2856,23 @@ class PlaybackService : MediaLibraryService() {
         engine.applyServerPlayback(PlaybackStateType.PAUSED)
         mainHandler.removeCallbacks(localPauseTimeout)
         mainHandler.postDelayed(localPauseTimeout, LOCAL_PAUSE_TIMEOUT_MS)
+    }
+
+    /** Send the play asked for before the server was connected, once it takes it. */
+    private fun sendPlayOnConnect() {
+        if (!playOnConnect) return
+        val client = sendSpinClient ?: return
+        if (!client.isConnected) return
+        if (client.controllerState.value?.supportedCommands?.contains("play") != true) return
+        cancelPlayOnConnect()
+        if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) return
+        Log.i(TAG, "Connected: sending the play asked for before")
+        client.play()
+    }
+
+    private fun cancelPlayOnConnect() {
+        playOnConnect = false
+        mainHandler.removeCallbacks(playOnConnectTimeout)
     }
 
     /**
@@ -2957,6 +3007,8 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun noteServerPlaybackState(newState: PlaybackStateType) {
         val previous = _playbackState.value.playbackState
+        // Playing already, so the play asked for before has nothing to do.
+        if (newState == PlaybackStateType.PLAYING) cancelPlayOnConnect()
         if (localPausePending &&
             (newState == PlaybackStateType.PAUSED || newState == PlaybackStateType.STOPPED)
         ) {
@@ -3182,6 +3234,10 @@ class PlaybackService : MediaLibraryService() {
             Log.i(TAG, "onGetLibraryRoot called by: ${browser.packageName}" +
                     " (uid=${browser.uid})" +
                     ", tabLimit=$tabLimit, params=$params")
+
+            // Asked once, as the car opens the app, and not again when the
+            // list refreshes: a disconnect made in the car stays one.
+            if (browser.packageName in CAR_PACKAGES) connectToUsualServer("opened in the car")
 
             val rootItem = MediaItem.Builder()
                 .setMediaId(MEDIA_ID_ROOT)
@@ -3414,6 +3470,7 @@ class PlaybackService : MediaLibraryService() {
                 COMMAND_DISCONNECT -> {
                     // The user is done with this server: stop trying for it,
                     // and forget it so a drop racing this cannot start again.
+                    cancelPlayOnConnect()
                     coordinator.cancelReconnect()
                     setCurrentServer(null)
                     disconnectFromServer()
@@ -3426,6 +3483,7 @@ class PlaybackService : MediaLibraryService() {
                     // put the service back in the foreground and start it
                     // again, undoing the activity's stopService (#327).
                     exiting = true
+                    cancelPlayOnConnect()
                     coordinator.cancelReconnect()
                     setCurrentServer(null)
                     // The rest once the goodbye is out: taking the listener
@@ -3966,8 +4024,32 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Connect to [server] when the service starts on its own, at boot or
-     * after a restart, with nobody there to try again: through the reconnect
+     * Connect, with nobody at the phone to pick a server: to the one last
+     * connected to, else the default, else the saved one used most recently.
+     * Applies while advertising too, as a server at home cannot reach a phone
+     * in a car. A connection already up or being made is left alone.
+     */
+    private fun connectToUsualServer(reason: String) {
+        if (exiting || isConnectedOrReconnecting()) return
+        val server = UserSettings.dialledServerId?.let { UnifiedServerRepository.getServer(it) }
+            ?.takeIf { it.local != null }
+            ?: UnifiedServerRepository.getDefaultServer()?.takeIf { it.local != null }
+            ?: UnifiedServerRepository.savedServers.value
+                .filter { it.local != null }
+                .maxByOrNull { it.lastConnectedMs }
+        if (server == null) {
+            Log.i(TAG, "No saved server to connect to ($reason)")
+            return
+        }
+        Log.i(TAG, "Connecting to ${server.name} ($reason)")
+        connectOnStart(server)
+        // Shown as buffering, not as a player with nothing to offer.
+        sendSpinPlayer?.updateConnectionState(connected = false, reconnecting = true)
+    }
+
+    /**
+     * Connect to [server] when the service starts on its own, at boot, after
+     * a restart or for a car, with nobody there to try again: through the reconnect
      * loop, so that a server or a network not up yet is retried (#158), and
      * with the CPU kept awake while the loop runs. A connection already up or
      * being made is left alone.
