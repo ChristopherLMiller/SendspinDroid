@@ -74,7 +74,10 @@ sealed class NetworkEvent {
  * The loop:
  * - backs off 500ms, 1s, 2s, 4s, 8s, 15s, 30s, then every 60s, with no attempt cap
  * - cuts the wait short on [retryNow] (network back, server seen again on mDNS),
- *   debounced to once per 2s and followed by a 500ms settling delay
+ *   debounced to once per 2s and followed by a 500ms settling delay; one that
+ *   comes during an attempt cuts short the wait after it
+ * - with someone waiting for the music (connect with eager, [hurry]), makes the
+ *   first attempt at once and then waits at most 2s for the first half minute
  *
  * Also owns the ConnectivityManager.NetworkCallback. PlaybackService observes
  * [networkState] and [networkEvents] to dispatch side effects.
@@ -95,6 +98,11 @@ class ConnectionCoordinator(
         private val BACKOFF_DELAYS = listOf(
             500L, 1000L, 2000L, 4000L, 8000L, 15000L, 30000L, 60000L,
         )
+        // The same with someone waiting, as in a car that has just started: the
+        // phone may still be changing networks or bringing up its VPN, and a
+        // VPN coming up is not reported to the network callback.
+        private val EAGER_DELAYS =
+            listOf(0L, 1000L) + List(15) { 2000L } + listOf(4000L, 8000L, 15000L, 30000L, 60000L)
         private const val RETRY_NOW_DEBOUNCE_MS = 2_000L
         private const val MIN_DELAY_AFTER_RETRY_NOW_MS = 500L
         private const val VALIDATION_LOSS_DEBOUNCE_MS = 3_000L
@@ -126,6 +134,13 @@ class ConnectionCoordinator(
     private val isReconnecting = AtomicBoolean(false)
     @Volatile private var skipDelay: CompletableDeferred<Unit>? = null
     @Volatile private var lastRetryNowNanos: Long = 0L
+
+    // A retry was asked for while an attempt was in flight.
+    @Volatile private var retryAfterAttempt = false
+
+    // The waits of the running loop, and which one is next.
+    @Volatile private var delays = BACKOFF_DELAYS
+    @Volatile private var nextDelay = 0
 
     // Network callback state -- written only on the main thread, where the
     // callback runs (see init) and close() is called.
@@ -336,9 +351,13 @@ class ConnectionCoordinator(
     /**
      * Keep trying to connect to [server] until an attempt succeeds or
      * [cancelReconnect] is called. Replaces any loop already running.
+     *
+     * @param eager Someone is waiting: try at once, and often at first.
      */
-    fun connect(server: UnifiedServer) {
+    fun connect(server: UnifiedServer, eager: Boolean = false) {
         cancelReconnect()
+        delays = if (eager) EAGER_DELAYS else BACKOFF_DELAYS
+        nextDelay = 0
         isReconnecting.set(true)
         lastRetryNowNanos = 0L
         // Published here and not from inside the loop, so the caller can rely
@@ -354,6 +373,7 @@ class ConnectionCoordinator(
         reconnectJob?.cancel()
         reconnectJob = null
         skipDelay = null
+        retryAfterAttempt = false
         isReconnecting.set(false)
         lastRetryNowNanos = 0L
         _reconnectStatusFlow.value = ReconnectStatus.Idle
@@ -362,7 +382,9 @@ class ConnectionCoordinator(
     /**
      * Skip what is left of the current backoff wait, because something says
      * the next attempt is worth making now: a network came up, or the server
-     * was seen again on mDNS. Does nothing when no loop is waiting.
+     * was seen again on mDNS. During an attempt, which may be stuck on the
+     * network before, it is the wait after it that is skipped. Does nothing
+     * when no loop is running.
      */
     fun retryNow() {
         if (!isReconnecting.get()) return
@@ -370,7 +392,23 @@ class ConnectionCoordinator(
         val elapsedMs = (now - lastRetryNowNanos) / 1_000_000
         if (elapsedMs < RETRY_NOW_DEBOUNCE_MS) return
         lastRetryNowNanos = now
-        skipDelay?.complete(Unit)
+        skipWait()
+    }
+
+    /**
+     * Someone is now waiting for the running loop, which may be minutes into
+     * its backoff: try right away, and often for a while.
+     */
+    fun hurry() {
+        if (!isReconnecting.get()) return
+        delays = EAGER_DELAYS
+        nextDelay = 1
+        skipWait()
+    }
+
+    private fun skipWait() {
+        val waiting = skipDelay
+        if (waiting != null) waiting.complete(Unit) else retryAfterAttempt = true
     }
 
     private suspend fun runReconnectLoop(server: UnifiedServer) {
@@ -379,7 +417,8 @@ class ConnectionCoordinator(
             // An attempt may have cancelled the loop it was running in.
             coroutineContext.ensureActive()
             attemptNumber++
-            val delayMs = BACKOFF_DELAYS.getOrElse(attemptNumber - 1) { BACKOFF_DELAYS.last() }
+            val delayMs = delays.getOrElse(nextDelay) { delays.last() }
+            nextDelay++
 
             _reconnectStatusFlow.value = ReconnectStatus.Attempting(
                 serverId = server.id,
@@ -387,21 +426,26 @@ class ConnectionCoordinator(
                 method = null,
             )
 
-            val signal = CompletableDeferred<Unit>()
-            skipDelay = signal
-            var skipped = false
-            try {
-                withTimeout(delayMs) {
-                    signal.await()
-                    skipped = true
+            if (delayMs > 0) {
+                val signal = CompletableDeferred<Unit>()
+                skipDelay = signal
+                if (retryAfterAttempt) signal.complete(Unit)
+                var skipped = false
+                try {
+                    withTimeout(delayMs) {
+                        signal.await()
+                        skipped = true
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    // Normal: full delay elapsed.
                 }
-            } catch (_: TimeoutCancellationException) {
-                // Normal: full delay elapsed.
-            }
-            skipDelay = null
+                skipDelay = null
 
-            if (skipped) delay(MIN_DELAY_AFTER_RETRY_NOW_MS)
+                if (skipped) delay(MIN_DELAY_AFTER_RETRY_NOW_MS)
+            }
             coroutineContext.ensureActive()
+            // Whatever asked for a retry until now gets this attempt.
+            retryAfterAttempt = false
 
             val methods = priorityMethodsForCurrentNetwork()
             var succeeded = false

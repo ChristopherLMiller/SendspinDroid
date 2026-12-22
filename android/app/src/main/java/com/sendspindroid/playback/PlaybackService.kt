@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.Process
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -93,6 +94,11 @@ import com.sendspindroid.network.NetworkState
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -472,6 +478,15 @@ class PlaybackService : MediaLibraryService() {
     private var playOnConnect = false
     private val playOnConnectTimeout = Runnable { playOnConnect = false }
 
+    // When a car or a play asked for a connection, to log how long the music
+    // took and where the time went. Zero once it plays. Main thread.
+    private var startAskedAtMs = 0L
+
+    private fun logSinceStartAsked(what: String) {
+        if (startAskedAtMs == 0L) return
+        Log.i(TAG, "$what ${SystemClock.elapsedRealtime() - startAskedAtMs}ms after it was asked for")
+    }
+
     private val backOffMobileDataCheck = Runnable {
         val state = coordinator.networkState.value
         if (state.isConnected && !state.onMobileData) sendSpinClient?.onBackOffMobileData()
@@ -587,6 +602,8 @@ class PlaybackService : MediaLibraryService() {
 
         // Custom session commands
         const val COMMAND_CONNECT = "com.sendspindroid.CONNECT"
+        /** Connect to the default server, and keep trying until it answers. */
+        const val COMMAND_CONNECT_DEFAULT = "com.sendspindroid.CONNECT_DEFAULT"
         const val COMMAND_DISCONNECT = "com.sendspindroid.DISCONNECT"
         const val COMMAND_EXIT = "com.sendspindroid.EXIT"
         const val COMMAND_SET_VOLUME = "com.sendspindroid.SET_VOLUME"
@@ -699,6 +716,11 @@ class PlaybackService : MediaLibraryService() {
         private const val CONTENT_STYLE_BROWSABLE = AutoBrowseTree.CONTENT_STYLE_BROWSABLE
         private const val CONTENT_STYLE_PLAYABLE = AutoBrowseTree.CONTENT_STYLE_PLAYABLE
         private const val CONTENT_STYLE_LIST = AutoBrowseTree.CONTENT_STYLE_LIST
+        private const val CONTENT_STYLE_GRID = AutoBrowseTree.CONTENT_STYLE_GRID
+
+        // A track change comes as several updates (title, then its image):
+        // the server list is refreshed once they have settled.
+        private const val BROWSE_REFRESH_SETTLE_MS = 300L
 
         // How long the "Connect" browse node waits for the first mDNS result
         // before showing the "No servers found" guidance row. Keeps the first
@@ -921,6 +943,21 @@ class PlaybackService : MediaLibraryService() {
 
         sendSpinClient?.let { observeClient(it) }
 
+        // Android Auto's server list shows the connection and the track.
+        serviceScope.launch {
+            combine(
+                clientState,
+                coordinator.reconnectStatus.map { (it as? ReconnectStatus.Attempting)?.serverId },
+                _playbackState.map { it.title to it.artist },
+                nowPlayingArt,
+            ) { state, connecting, track, art ->
+                listOf(state is TransportState.Ready, connecting, track, art)
+            }.distinctUntilChanged().drop(1).collectLatest {
+                delay(BROWSE_REFRESH_SETTLE_MS)
+                mediaSession?.notifyChildrenChanged(MEDIA_ID_DISCOVERED, 0, null)
+            }
+        }
+
         // Initialize network evaluator for passive network monitoring
         networkEvaluator = NetworkEvaluator(this)
 
@@ -992,10 +1029,11 @@ class PlaybackService : MediaLibraryService() {
             state is TransportState.Ready && prevSendSpinState !is TransportState.Ready -> {
                 val serverName = sendSpinClient?.getServerName() ?: ""
                 Log.d(TAG, "Connected to: $serverName")
+                logSinceStartAsked("Connected")
                 sendSpinPlayer?.updateConnectionState(true, serverName)
                 sendSpinPlayer?.clearError()
 
-                // Refresh browse tree root so "Connect" disappears
+                // Refresh browse tree root so "Connected" shows
                 mediaSession?.notifyChildrenChanged(MEDIA_ID_ROOT, 0, null)
 
                 // Apply saved sync offset from settings
@@ -1037,7 +1075,7 @@ class PlaybackService : MediaLibraryService() {
                 )
                 releaseIfIdle()
 
-                // Refresh browse tree root so "Connect" reappears
+                // Refresh browse tree root so "Connected" goes
                 mediaSession?.notifyChildrenChanged(MEDIA_ID_ROOT, 0, null)
 
                 // Broadcast disconnection to controllers (MainActivity)
@@ -1962,9 +2000,10 @@ class PlaybackService : MediaLibraryService() {
      * loop, and otherwise as soon as the listener has closed. See
      * [ConnectionMode].
      */
-    private fun openConnection(address: String, path: String) {
+    private fun openConnection(address: String, path: String, onOpened: () -> Unit = {}) {
         connectionMode.dial {
             dialServer(address, path)
+            onOpened()
             // An attempt that failed before it began has ended already.
             mainHandler.post { noteDialEnded() }
         }
@@ -2054,14 +2093,14 @@ class PlaybackService : MediaLibraryService() {
      * Start the coordinator's loop for [server], which keeps trying until it
      * connects or is cancelled. Every connection the service makes on its own
      * starts here, so none is tried only once: after a drop, at boot, and
-     * when the system restarts the service.
+     * when the system restarts the service. [eager] when someone is waiting.
      */
-    private fun startReconnectLoop(server: UnifiedServer) {
+    private fun startReconnectLoop(server: UnifiedServer, eager: Boolean = false) {
         startForegroundServiceWithNotification(server.name, reconnecting = true)
         mainHandler.removeCallbacks(reconnectLockRelease)
         mainHandler.postDelayed(reconnectLockRelease, RECONNECT_LOCK_HOLD_MS)
         startReconnectDiscovery(server)
-        coordinator.connect(server)
+        coordinator.connect(server, eager)
     }
 
     // Playback locks are kept across a drop so the loop can run with the
@@ -2209,14 +2248,22 @@ class PlaybackService : MediaLibraryService() {
         val busy = client.connectionState.value.let {
             it is TransportState.Connecting || it is TransportState.Ready
         }
-        if (!busy) {
+        // Not opened until the advertisement is down, which can take a moment:
+        // until then the client is still Idle, which is not a failed attempt.
+        val opened = CompletableDeferred<Unit>()
+        if (busy) {
+            opened.complete(Unit)
+        } else {
             when (selectedConnection) {
                 is ConnectionSelector.SelectedConnection.Local ->
-                    openConnection(selectedConnection.address, selectedConnection.path)
+                    openConnection(selectedConnection.address, selectedConnection.path) {
+                        opened.complete(Unit)
+                    }
             }
         }
 
         return withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
+            opened.await()
             client.connectionState.first { it !is TransportState.Connecting } is TransportState.Ready
         } ?: run {
             Log.w(TAG, "connectViaSelectedConnection timed out after ${CONNECT_TIMEOUT_MS}ms; cancelling transport")
@@ -2867,6 +2914,7 @@ class PlaybackService : MediaLibraryService() {
         cancelPlayOnConnect()
         if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) return
         Log.i(TAG, "Connected: sending the play asked for before")
+        logSinceStartAsked("Play sent")
         client.play()
     }
 
@@ -3008,7 +3056,11 @@ class PlaybackService : MediaLibraryService() {
     private fun noteServerPlaybackState(newState: PlaybackStateType) {
         val previous = _playbackState.value.playbackState
         // Playing already, so the play asked for before has nothing to do.
-        if (newState == PlaybackStateType.PLAYING) cancelPlayOnConnect()
+        if (newState == PlaybackStateType.PLAYING) {
+            cancelPlayOnConnect()
+            logSinceStartAsked("Server playing")
+            startAskedAtMs = 0L
+        }
         if (localPausePending &&
             (newState == PlaybackStateType.PAUSED || newState == PlaybackStateType.STOPPED)
         ) {
@@ -3171,6 +3223,9 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    // The artwork served now, for Android Auto's server list
+    private val nowPlayingArt = MutableStateFlow<Uri?>(null)
+
     @OptIn(UnstableApi::class)
     private fun initializeMediaSession() {
         val player = sendSpinPlayer ?: run {
@@ -3179,7 +3234,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         forwardingPlayer = MetadataForwardingPlayer(player) { jpeg ->
-            ArtworkProvider.publish(this, jpeg)
+            ArtworkProvider.publish(this, jpeg).also { nowPlayingArt.value = it }
         }
 
         // Create PendingIntent for notification tap - opens MainActivity
@@ -3255,7 +3310,7 @@ class PlaybackService : MediaLibraryService() {
             // advertised: SendSpin defines no library to search.
             val extras = Bundle().apply {
                 putInt(CONTENT_STYLE_BROWSABLE, CONTENT_STYLE_LIST)
-                putInt(CONTENT_STYLE_PLAYABLE, CONTENT_STYLE_LIST)
+                putInt(CONTENT_STYLE_PLAYABLE, CONTENT_STYLE_GRID)
             }
             val libraryParams = LibraryParams.Builder().setExtras(extras).build()
 
@@ -3311,6 +3366,14 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        private fun isConnectedServerItem(mediaId: String): Boolean {
+            val server = _currentServerFlow.value ?: return false
+            return sendSpinClient?.isConnected == true && (
+                mediaId == "$MEDIA_ID_SAVED_SERVER_PREFIX${server.id}" ||
+                    mediaId == "$MEDIA_ID_SERVER_PREFIX${server.local?.address}"
+                )
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -3322,6 +3385,10 @@ class PlaybackService : MediaLibraryService() {
                 val mediaId = item.mediaId
 
                 when {
+                    // The server already connected to, from a list drawn before
+                    // it was: play from it, do not connect again
+                    isConnectedServerItem(mediaId) -> item
+
                     // Saved server (looked up by UUID, auto-selects connection method)
                     mediaId.startsWith(MEDIA_ID_SAVED_SERVER_PREFIX) -> {
                         val serverId = mediaId.removePrefix(MEDIA_ID_SAVED_SERVER_PREFIX)
@@ -3398,6 +3465,7 @@ class PlaybackService : MediaLibraryService() {
             // commands needed by Android Auto and other MediaBrowserCompat clients.
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(COMMAND_CONNECT, Bundle.EMPTY))
+                .add(SessionCommand(COMMAND_CONNECT_DEFAULT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_DISCONNECT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_EXIT, Bundle.EMPTY))
                 .add(SessionCommand(COMMAND_SET_VOLUME, Bundle.EMPTY))
@@ -3464,6 +3532,24 @@ class PlaybackService : MediaLibraryService() {
                     } else {
                         Log.e(TAG, "CONNECT command missing server_address")
                         Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    }
+                }
+
+                COMMAND_CONNECT_DEFAULT -> {
+                    // The app was opened: keep at it until the server answers
+                    // or the user switches server. A connection already up or
+                    // being made is kept, and a waiting loop tries now.
+                    val server = UnifiedServerRepository.getDefaultServer()
+                    if (server?.local == null) {
+                        Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                    } else {
+                        if (coordinator.reconnectStatus.value is ReconnectStatus.Attempting) {
+                            coordinator.hurry()
+                        } else if (!isConnectedOrReconnecting()) {
+                            connectOnStart(server, eager = true)
+                            UnifiedServerRepository.updateLastConnected(server.id)
+                        }
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                     }
                 }
 
@@ -3826,7 +3912,39 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun getRootChildren(): List<MediaItem> {
-        return AutoBrowseTree.rootChildren(isConnected())
+        return AutoBrowseTree.rootChildren(isConnected(), serversIconUri())
+    }
+
+    /** The tab's icon, loaded and tinted by Android Auto. */
+    private fun serversIconUri(): Uri {
+        val icon = com.sendspindroid.R.drawable.ic_auto_servers
+        return Uri.Builder()
+            .scheme(android.content.ContentResolver.SCHEME_ANDROID_RESOURCE)
+            .authority(resources.getResourcePackageName(icon))
+            .appendPath(resources.getResourceTypeName(icon))
+            .appendPath(resources.getResourceEntryName(icon))
+            .build()
+    }
+
+    private fun serverTileUri(server: UnifiedServer): Uri =
+        ArtworkProvider.serverTileUri(this, server.id)
+
+    /** The connection for the server list, or null with none. */
+    private fun nowPlayingForBrowse(): AutoBrowseTree.NowPlaying? {
+        if (sendSpinClient?.isConnected != true) return null
+        val server = _currentServerFlow.value
+        val name = connectedServerName() ?: return null
+        val playback = _playbackState.value
+        // Only the copy this app serves: Android Auto does not load the server's URL
+        val cover = forwardingPlayer?.mediaMetadata?.artworkUri
+            ?.takeIf { it.scheme == "content" && !playback.title.isNullOrBlank() }
+        return AutoBrowseTree.NowPlaying(
+            server = server,
+            serverName = name,
+            title = playback.title,
+            artist = playback.artist,
+            artworkUri = cover ?: ArtworkProvider.serverTileUri(this, server?.id ?: name),
+        )
     }
 
     private suspend fun getDiscoveredServers(): List<MediaItem> {
@@ -3840,6 +3958,9 @@ class PlaybackService : MediaLibraryService() {
             savedServers = UnifiedServerRepository.savedServers.value,
             discoveredServersFlow = UnifiedServerRepository.filteredDiscoveredServers,
             discoveryWaitMs = BROWSE_DISCOVERY_WAIT_MS,
+            nowPlaying = nowPlayingForBrowse(),
+            connectingServerId = (coordinator.reconnectStatus.value as? ReconnectStatus.Attempting)?.serverId,
+            artFor = ::serverTileUri,
         )
     }
 
@@ -3903,18 +4024,22 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             }
             mediaId == MEDIA_ID_DISCOVERED -> {
-                AutoBrowseTree.browsableItem(MEDIA_ID_DISCOVERED, "Connect", "Choose a server")
+                getRootChildren().first()
             }
+            mediaId == AutoBrowseTree.MEDIA_ID_NOW_PLAYING ->
+                nowPlayingForBrowse()?.let { AutoBrowseTree.nowPlayingItem(it) }
             mediaId.startsWith(MEDIA_ID_SAVED_SERVER_PREFIX) -> {
                 val serverId = mediaId.removePrefix(MEDIA_ID_SAVED_SERVER_PREFIX)
                 UnifiedServerRepository.savedServers.value
                     .find { it.id == serverId }
-                    ?.let { AutoBrowseTree.savedServerItem(it) }
+                    ?.let { AutoBrowseTree.savedServerItem(it, artworkUri = serverTileUri(it)) }
             }
             mediaId.startsWith(MEDIA_ID_SERVER_PREFIX) -> {
                 val address = mediaId.removePrefix(MEDIA_ID_SERVER_PREFIX)
                 val server = UnifiedServerRepository.getServerByAddress(address)
-                server?.let { AutoBrowseTree.playableServerItem(it.name, it.local?.address ?: address) }
+                server?.let {
+                    AutoBrowseTree.playableServerItem(it.name, it.local?.address ?: address, serverTileUri(it))
+                }
             }
             else -> null
         }
@@ -4027,10 +4152,19 @@ class PlaybackService : MediaLibraryService() {
      * Connect, with nobody at the phone to pick a server: to the one last
      * connected to, else the default, else the saved one used most recently.
      * Applies while advertising too, as a server at home cannot reach a phone
-     * in a car. A connection already up or being made is left alone.
+     * in a car. A connection already up or being made is left alone; a
+     * reconnect loop, which may be waiting out a long backoff since the phone
+     * left home, is told to try now.
      */
     private fun connectToUsualServer(reason: String) {
-        if (exiting || isConnectedOrReconnecting()) return
+        if (exiting) return
+        if (coordinator.reconnectStatus.value is ReconnectStatus.Attempting) {
+            Log.i(TAG, "Already reconnecting: trying now ($reason)")
+            if (startAskedAtMs == 0L) startAskedAtMs = SystemClock.elapsedRealtime()
+            coordinator.hurry()
+            return
+        }
+        if (isConnectedOrReconnecting()) return
         val server = UserSettings.dialledServerId?.let { UnifiedServerRepository.getServer(it) }
             ?.takeIf { it.local != null }
             ?: UnifiedServerRepository.getDefaultServer()?.takeIf { it.local != null }
@@ -4042,7 +4176,8 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         Log.i(TAG, "Connecting to ${server.name} ($reason)")
-        connectOnStart(server)
+        startAskedAtMs = SystemClock.elapsedRealtime()
+        connectOnStart(server, eager = true)
         // Shown as buffering, not as a player with nothing to offer.
         sendSpinPlayer?.updateConnectionState(connected = false, reconnecting = true)
     }
@@ -4052,9 +4187,9 @@ class PlaybackService : MediaLibraryService() {
      * a restart or for a car, with nobody there to try again: through the reconnect
      * loop, so that a server or a network not up yet is retried (#158), and
      * with the CPU kept awake while the loop runs. A connection already up or
-     * being made is left alone.
+     * being made is left alone. [eager] when someone is waiting for it.
      */
-    private fun connectOnStart(server: UnifiedServer) {
+    private fun connectOnStart(server: UnifiedServer, eager: Boolean = false) {
         if (isConnectedOrReconnecting()) {
             Log.i(TAG, "Not connecting to ${server.name}: already connected or connecting")
             // A start by startForegroundService still has to take the
@@ -4077,7 +4212,7 @@ class PlaybackService : MediaLibraryService() {
         setCurrentServer(server.id)
         acquireConnectWakeLock()
         // Takes the foreground at once, as a start by startForegroundService must.
-        startReconnectLoop(server)
+        startReconnectLoop(server, eager)
     }
 
     /**

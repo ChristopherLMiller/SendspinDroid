@@ -105,6 +105,27 @@ class ArtworkProviderTest {
         assertNull(player.mediaMetadata.artworkData)
     }
 
+    @Test
+    fun `a server keeps its tile, served beside the artwork`() {
+        val uri = ArtworkProvider.serverTileUri(context, "server-a")
+
+        assertEquals(uri, ArtworkProvider.serverTileUri(context, "server-a"))
+        assertEquals("server", uri.pathSegments[0])
+        assertThrows { read(android.net.Uri.parse("content://${context.packageName}.artwork/server/99.jpg")) }
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `every server tile is a picture`() {
+        repeat(ServerTileArt.count) { index ->
+            val jpeg = ServerTileArt.render(context, index)
+            val picture = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            assertEquals(320, picture.width)
+            // White speaker on the color
+            assertNotEquals(picture.getPixel(5, 5), picture.getPixel(100, 100))
+        }
+    }
+
     private fun assertThrows(block: () -> Unit) {
         try {
             block()

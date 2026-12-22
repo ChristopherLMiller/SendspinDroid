@@ -50,22 +50,22 @@ class BrowseTreeTest {
     // ========== Root children ==========
 
     @Test
-    fun `root shows Connect when disconnected`() {
+    fun `root shows Servers when disconnected`() {
         val children = AutoBrowseTree.rootChildren(isConnected = false)
 
         assertEquals(1, children.size)
         assertEquals(AutoBrowseTree.MEDIA_ID_DISCOVERED, children[0].mediaId)
-        assertEquals("Connect", children[0].mediaMetadata.title)
+        assertEquals("Servers", children[0].mediaMetadata.title)
         assertNull("Subtitle should be null when disconnected", children[0].mediaMetadata.subtitle)
         assertEquals(true, children[0].mediaMetadata.isBrowsable)
     }
 
     @Test
-    fun `root shows Connect with Connected subtitle when connected`() {
+    fun `root shows Servers with Connected subtitle when connected`() {
         val children = AutoBrowseTree.rootChildren(isConnected = true)
 
         assertEquals(1, children.size)
-        assertEquals("Connect", children[0].mediaMetadata.title)
+        assertEquals("Servers", children[0].mediaMetadata.title)
         assertEquals("Connected", children[0].mediaMetadata.subtitle)
     }
 
@@ -182,6 +182,49 @@ class BrowseTreeTest {
         assertEquals(2, items.size)
         assertEquals("", items[0].mediaMetadata.subtitle)
         assertEquals("", items[1].mediaMetadata.subtitle)
+    }
+
+    @Test
+    fun `the connected server is a now playing tile and is not listed again`() = runTest {
+        val home = localServer("home", "Home", "10.0.0.1:8927")
+        val items = AutoBrowseTree.serverListChildren(
+            savedServers = listOf(home, localServer("shed", "Shed", "10.0.0.2:8927")),
+            discoveredServersFlow = MutableStateFlow(
+                listOf(localServer("d1", "Home", "10.0.0.1:8927"), localServer("d2", "Loft", "10.0.0.3:8927"))
+            ),
+            discoveryWaitMs = 0L,
+            nowPlaying = AutoBrowseTree.NowPlaying(home, "Home", "Song", "Artist", null),
+        )
+
+        assertEquals(
+            listOf("now_playing", "saved_server_shed", "server_10.0.0.3:8927"),
+            items.map { it.mediaId },
+        )
+        assertEquals("Song", items[0].mediaMetadata.title)
+        assertEquals(
+            listOf("Connected to Home", AutoBrowseTree.GROUP_SAVED, AutoBrowseTree.GROUP_DISCOVERED),
+            items.map { it.mediaMetadata.extras?.getString(AutoBrowseTree.CONTENT_STYLE_GROUP_TITLE) },
+        )
+    }
+
+    @Test
+    fun `a connected server with nothing playing is shown by name`() {
+        val item = AutoBrowseTree.nowPlayingItem(AutoBrowseTree.NowPlaying(null, "Home", "", "", null))
+
+        assertEquals("Home", item.mediaMetadata.title)
+        assertEquals("Tap to play", item.mediaMetadata.subtitle)
+    }
+
+    @Test
+    fun `a saved server says what it is instead of its address`() {
+        val server = localServer("a", "A", "10.0.0.1:8927")
+        fun subtitle(s: UnifiedServer, connecting: Boolean = false) =
+            AutoBrowseTree.savedServerItem(s, connecting).mediaMetadata.subtitle
+
+        assertEquals("Tap to connect", subtitle(server))
+        assertEquals("Default server", subtitle(server.copy(isDefaultServer = true)))
+        assertEquals("Connecting...", subtitle(server.copy(isDefaultServer = true), connecting = true))
+        assertEquals("Last used just now", subtitle(server.copy(lastConnectedMs = System.currentTimeMillis())))
     }
 
     // ========== Play rejection regression: never-empty guarantees ==========

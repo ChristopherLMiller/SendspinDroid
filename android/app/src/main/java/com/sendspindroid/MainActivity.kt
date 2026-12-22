@@ -37,6 +37,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -140,6 +141,11 @@ class MainActivity : AppCompatActivity() {
     // Cleared when user manually connects to the default server
     private var userManuallyDisconnected = false
 
+    // The app opened on the player for the default server, and the service has
+    // not said yet that it is working on it: until it does, its "disconnected"
+    // or an old error is only where it starts from.
+    private var openingOnDefault = false
+
     // Reconnecting indicator - persists while reconnection is in progress
     private var reconnectingSnackbar: Snackbar? = null
 
@@ -185,8 +191,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
-        // Delay before auto-connecting to default server (allows UI to render)
-        private const val DEFAULT_SERVER_AUTO_CONNECT_DELAY_MS = 1_000L
+        private const val STATE_MANUALLY_DISCONNECTED = "manually_disconnected"
         // SharedPreferences keys
         private const val PREFS_NAME = "sendspindroid_prefs"
         private const val PREF_ONBOARDING_SHOWN = "onboarding_shown"
@@ -368,6 +373,8 @@ class MainActivity : AppCompatActivity() {
         // activity is set up to draw behind system bars on Android 15+.
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        userManuallyDisconnected =
+            savedInstanceState?.getBoolean(STATE_MANUALLY_DISCONNECTED) ?: false
 
         // Logging + crash capture are initialized in SendSpinApp.onCreate, before any Activity.
         AppLog.App.i("MainActivity onCreate (log level: ${AppLog.level})")
@@ -525,8 +532,9 @@ class MainActivity : AppCompatActivity() {
         // and network-loss snackbars (replaces the deleted ConnectivityManager.NetworkCallback).
         observeNetworkState()
 
-        // Start with server list view and begin discovery in background
-        showServerListView()
+        // The player for the default server; without one, the server list,
+        // with discovery in the background
+        if (!openOnDefaultServer()) showServerListView()
     }
 
     /**
@@ -721,6 +729,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Recreated, the activity stays on the list the user switched to
+        outState.putBoolean(STATE_MANUALLY_DISCONNECTED, userManuallyDisconnected)
+    }
+
     override fun onStart() {
         super.onStart()
         // Notify pinger of foreground state for adaptive intervals
@@ -797,9 +811,6 @@ class MainActivity : AppCompatActivity() {
         // Start discovery automatically (runs in background)
         startAutoDiscovery()
 
-        // Check for default server and auto-connect after a brief delay
-        checkDefaultServerAutoConnect()
-
         // Start default server pinger for when mDNS hasn't found the server yet
         // (mDNS announcements can be missed; this pings the server directly to catch that case)
         if (!userManuallyDisconnected) {
@@ -826,75 +837,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Checks if there's a default server configured and auto-connects to it.
+     * Open on the player when there is a default server: the connection is
+     * made behind it, by [connectDefaultServer] once the service is bound. The
+     * server list is for the user who asks for it with Switch Server.
      *
-     * This runs once at app launch to attempt immediate connection to the default server.
-     * It provides a brief startup window for the server to be available before falling
-     * back to waiting for mDNS discovery (which triggers checkAutoConnectOnDiscovery).
-     *
-     * Note: This uses a one-time startup flag separate from userManuallyDisconnected,
-     * since this delay-based approach should only run once per app launch.
+     * @return false when there is no default server to open on
      */
-    private var hasRunStartupAutoConnect = false
-
-    private fun checkDefaultServerAutoConnect() {
-        if (hasRunStartupAutoConnect) return
-        hasRunStartupAutoConnect = true
-
-        // Don't auto-connect if user manually disconnected in a previous session
-        // (though this will typically be false at startup)
-        if (userManuallyDisconnected) {
-            Log.d(TAG, "Skipping startup auto-connect - user manually disconnected")
-            return
-        }
-
-        val defaultServer = UnifiedServerRepository.getDefaultServer()
-        if (defaultServer != null) {
-            Log.d(TAG, "Default server found: ${defaultServer.name}, scheduling auto-connect")
-
-            // Delay to allow UI to render and user to see the server list
-            lifecycleScope.launch {
-                delay(DEFAULT_SERVER_AUTO_CONNECT_DELAY_MS)
-
-                // Only auto-connect if still in ServerList state and user hasn't manually disconnected.
-                if (connectionState != AppConnectionState.ServerList || userManuallyDisconnected) {
-                    return@launch
-                }
-
-                // If MediaController is already available, connect immediately.
-                // Otherwise, gate auto-connect on the mediaControllerFuture listener
-                // instead of busy-polling (avoids wasting CPU on 250ms poll iterations).
-                if (mediaController != null) {
-                    attemptAutoConnect(defaultServer)
-                } else {
-                    Log.d(TAG, "MediaController not ready yet - waiting for future callback")
-                    mediaControllerFuture?.addListener(
-                        {
-                            runOnUiThread {
-                                attemptAutoConnect(defaultServer)
-                            }
-                        },
-                        MoreExecutors.directExecutor()
-                    )
-                }
-            }
-        }
+    private fun openOnDefaultServer(): Boolean {
+        if (userManuallyDisconnected || !prefs.getBoolean(PREF_ONBOARDING_SHOWN, false)) return false
+        val server = UnifiedServerRepository.getDefaultServer()?.takeIf { it.local != null } ?: return false
+        Log.d(TAG, "Opening on default server: ${server.name}")
+        openingOnDefault = true
+        connectionState = AppConnectionState.Connecting(server.name, server.id)
+        viewModel.updateConnectionState(connectionState)
+        return true
     }
 
     /**
-     * Attempts auto-connection to the default server if conditions are still valid.
-     * Called either immediately (if MediaController is ready) or from the
-     * mediaControllerFuture listener callback.
+     * The service is bound: have it connect to the default server, unless it
+     * is connected already. It keeps trying, so a server that is not up yet
+     * leaves the app on the player.
      */
-    private fun attemptAutoConnect(defaultServer: UnifiedServer) {
-        if (mediaController != null &&
-            connectionState == AppConnectionState.ServerList &&
-            !userManuallyDisconnected) {
-            Log.d(TAG, "Auto-connecting to default server: ${defaultServer.name}")
-            onUnifiedServerSelected(defaultServer)
-        } else {
-            Log.d(TAG, "Auto-connect skipped: controller=${mediaController != null}, state=$connectionState")
+    private fun connectDefaultServer(controller: MediaController) {
+        if (userManuallyDisconnected) return
+        if (connectionState is AppConnectionState.Connected) return
+        if (connectionState is AppConnectionState.Connecting) {
+            currentConnectedServerId = UnifiedServerRepository.getDefaultServer()?.id
         }
+        val result = controller.sendCustomCommand(
+            SessionCommand(PlaybackService.COMMAND_CONNECT_DEFAULT, Bundle.EMPTY), Bundle.EMPTY
+        )
+        result.addListener(
+            {
+                val sent = runCatching { result.get().resultCode == SessionResult.RESULT_SUCCESS }
+                    .getOrDefault(false)
+                if (!sent) runOnUiThread { stopOpeningOnDefault() }
+            },
+            MoreExecutors.directExecutor()
+        )
+    }
+
+    /** The default server cannot even be tried: show the list after all. */
+    private fun stopOpeningOnDefault() {
+        if (!openingOnDefault || isFinishing || isDestroyed) return
+        openingOnDefault = false
+        if (connectionState is AppConnectionState.Connecting) transitionToServerList()
     }
 
     /**
@@ -1120,6 +1107,7 @@ class MainActivity : AppCompatActivity() {
                     // onExtrasChanged only fires on future changes, so we must
                     // read the initial extras explicitly to restore connection
                     // state, metadata, and server name on Activity reconnection.
+                    val opening = openingOnDefault
                     val extras = mediaController?.sessionExtras
                     if (extras != null && !extras.isEmpty) {
                         runOnUiThread { processSessionExtras(extras) }
@@ -1127,8 +1115,11 @@ class MainActivity : AppCompatActivity() {
 
                     // Fallback: infer state from player if no extras were available
                     syncUIWithPlayerState()
+
+                    if (opening) mediaController?.let { connectDefaultServer(it) }
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to connect MediaController", e)
+                    runOnUiThread { stopOpeningOnDefault() }
                 }
             },
             MoreExecutors.directExecutor()
@@ -1257,6 +1248,15 @@ class MainActivity : AppCompatActivity() {
 
         Log.d(TAG, "Connection state changed: $stateStr")
 
+        if (openingOnDefault) {
+            // An error is one from before: the service reports its own
+            // attempts as reconnecting.
+            if (stateStr == PlaybackService.STATE_DISCONNECTED ||
+                stateStr == PlaybackService.STATE_ERROR
+            ) return
+            openingOnDefault = false
+        }
+
         when (stateStr) {
             PlaybackService.STATE_CONNECTING -> {
                 // Already handled by connectToServer(), but sync if needed
@@ -1306,6 +1306,10 @@ class MainActivity : AppCompatActivity() {
                 val serverName = extras.getString(PlaybackService.EXTRA_SERVER_NAME, "Unknown Server")
                 val attempt = extras.getInt(PlaybackService.EXTRA_RECONNECT_ATTEMPT, 1)
                 Log.d(TAG, "Reconnecting to: $serverName (attempt $attempt)")
+
+                // The first attempt of a connection being made is not a
+                // reconnect: it stays "connecting" unless it fails.
+                if (attempt <= 1 && connectionState is AppConnectionState.Connecting) return
 
                 // Preserve server address from previous state.
                 // Fall back to currentConnectedServerId for robustness.
@@ -1405,8 +1409,10 @@ class MainActivity : AppCompatActivity() {
                         // Sync state to ViewModel for Compose UI
                         viewModel.updatePlaybackState(false, PlaybackState.BUFFERING)
                         // Transition to Connected state and show now playing view
+                        // (buffering is also what the service reports while it
+                        // is still trying to connect)
                         val currentState = connectionState
-                        if (currentState is AppConnectionState.Connecting) {
+                        if (currentState is AppConnectionState.Connecting && !isServiceTrying()) {
                             connectionState = AppConnectionState.Connected(
                                 currentState.serverName,
                                 currentState.serverAddress
@@ -1469,6 +1475,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Whether the service's connect loop is running. */
+    private fun isServiceTrying(): Boolean =
+        PlaybackService.reconnectStatus.value is ReconnectStatus.Attempting
+
     /**
      * Syncs UI with current player state when controller connects.
      * Also restores the correct view (now playing vs searching) based on playback state.
@@ -1496,7 +1506,11 @@ class MainActivity : AppCompatActivity() {
                 // Check if we're actively connected (playing or ready to play)
                 val isConnected = isPlaying || state == Player.STATE_READY || state == Player.STATE_BUFFERING
 
-                if (isConnected) {
+                if (connectionState is AppConnectionState.Connecting &&
+                    (openingOnDefault || isServiceTrying())
+                ) {
+                    // Still being made: the service says when it is up
+                } else if (isConnected) {
                     // Restore connection state if needed (e.g., after activity recreation)
                     // Don't overwrite Reconnecting state - the service is still trying
                     if (connectionState !is AppConnectionState.Connected &&
@@ -1877,6 +1891,7 @@ class MainActivity : AppCompatActivity() {
     private fun performDisconnect() {
         val controller = mediaController ?: return
 
+        openingOnDefault = false
         // User explicitly chose to disconnect - block auto-connect to default server
         userManuallyDisconnected = true
         defaultServerPinger?.stop()  // Don't ping after manual disconnect

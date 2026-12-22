@@ -383,6 +383,52 @@ class PlaybackServiceStartConnectTest {
     }
 
     @Test
+    fun `opening the app in Android Auto dials without a wait`() {
+        searchForServers(true)
+
+        openLibrary(boundByCar(), "com.google.android.projection.gearhead")
+
+        assertEquals(TransportState.Connecting, clientState.value)
+    }
+
+    @Test
+    fun `opening the app in Android Auto hurries a loop waiting out its backoff`() {
+        searchForServers(true)
+        val service = startForBoot()
+        repeat(6) {
+            idleFor(31_000)
+            clientState.value = TransportState.Failed(FailureReason.TransientNetwork)
+            idle()
+        }
+        assertEquals(TransportState.Failed(FailureReason.TransientNetwork), clientState.value)
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+        idleFor(600)
+
+        assertEquals(TransportState.Connecting, clientState.value)
+    }
+
+    @Test
+    fun `choosing the connected server in the car keeps its connection`() {
+        searchForServers(true)
+        val service = boundByCar()
+        openLibrary(service, "com.google.android.projection.gearhead")
+        serverIsReady()
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+        val car = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            "com.google.android.projection.gearhead", 0, Process.myUid() + 1, 0, 0, false, Bundle.EMPTY, true,
+        )
+
+        service.LibraryCallback().onAddMediaItems(
+            service.onGetSession(car)!!, car,
+            listOf(AutoBrowseTree.savedServerItem(defaultServer)),
+        )
+        idle()
+
+        verify(exactly = 0) { anyConstructed<SendSpin>().connect(any<SendSpinEndpoint>()) }
+    }
+
+    @Test
     fun `another app browsing does not connect`() {
         searchForServers(true)
 

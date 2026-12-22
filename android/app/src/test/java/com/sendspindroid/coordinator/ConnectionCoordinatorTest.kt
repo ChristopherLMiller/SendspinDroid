@@ -207,6 +207,70 @@ class ConnectionCoordinatorTest {
     }
 
     @Test
+    fun `an eager connect tries at once and often for half a minute`() = runTest {
+        val attemptTimes = mutableListOf<Long>()
+        val coordinator = makeCoordinatorForRetryTest(
+            connectAttempt = { _, _ ->
+                attemptTimes.add(testScheduler.currentTime)
+                false
+            },
+        )
+
+        coordinator.connect(makeTestServerWithLocal(), eager = true)
+        testScheduler.advanceTimeBy(5 * 60_000L)
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(0L, 1000L, 3000L, 5000L), attemptTimes.take(4))
+        val waits = attemptTimes.zipWithNext { a, b -> b - a }
+        assertEquals(listOf(2000L, 4000L, 8000L, 15000L, 30000L, 60000L), waits.subList(15, 21))
+        coordinator.cancelReconnect()
+    }
+
+    @Test
+    fun `hurry ends a long wait and keeps trying often`() = runTest {
+        val attemptTimes = mutableListOf<Long>()
+        val coordinator = makeCoordinatorForRetryTest(
+            connectAttempt = { _, _ ->
+                attemptTimes.add(testScheduler.currentTime)
+                false
+            },
+        )
+        coordinator.connect(makeTestServerWithLocal())
+        testScheduler.advanceTimeBy(130_000L)
+        testScheduler.runCurrent()
+        attemptTimes.clear()
+
+        coordinator.hurry()
+        testScheduler.advanceTimeBy(4_000L)
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(130_500L, 131_500L, 133_500L), attemptTimes)
+        coordinator.cancelReconnect()
+    }
+
+    @Test
+    fun `a network that comes back during an attempt shortens the wait after it`() = runTest {
+        val attemptTimes = mutableListOf<Long>()
+        val coordinator = makeCoordinatorForRetryTest(
+            connectAttempt = { _, _ ->
+                attemptTimes.add(testScheduler.currentTime)
+                kotlinx.coroutines.delay(5_000)
+                false
+            },
+        )
+        coordinator.connect(makeTestServerWithLocal())
+        // Attempts at 0.5s, 6.5s and 13.5s; the wait after the third is 4s
+        testScheduler.advanceTimeBy(14_000L)
+        testScheduler.runCurrent()
+        coordinator.retryNow()
+        testScheduler.advanceTimeBy(5_100L)
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(500L, 6_500L, 13_500L, 19_000L), attemptTimes)
+        coordinator.cancelReconnect()
+    }
+
+    @Test
     fun `retryNow does nothing when no loop is running`() = runTest {
         var attempts = 0
         val coordinator = makeCoordinatorForRetryTest(
