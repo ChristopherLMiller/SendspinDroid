@@ -75,6 +75,7 @@ object UserSettings {
     const val KEY_THEME_MODE = "theme_mode"
     const val KEY_SERVER_COLORS = "server_colors"
     const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+    const val KEY_PLAY_IN_CAR = "play_in_car"
     const val KEY_SEARCH_FOR_SERVERS = "search_for_servers"
     const val KEY_LAST_PLAYBACK_SERVER_ID = "last_playback_server_id"
     const val KEY_DIALLED_SERVER_ID = "dialled_server_id"
@@ -564,6 +565,10 @@ object UserSettings {
      */
     val autoStartOnBoot: Boolean
         get() = prefs?.getBoolean(KEY_AUTO_START_ON_BOOT, false) ?: false
+
+    /** Whether music starts by itself when a car opens the app. On by default. */
+    val playInCar: Boolean
+        get() = prefs?.getBoolean(KEY_PLAY_IN_CAR, true) ?: true
 
     /**
      * How the app meets a server. False, the default: it advertises itself

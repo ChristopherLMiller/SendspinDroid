@@ -150,6 +150,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _autoStartOnBoot = MutableStateFlow(UserSettings.autoStartOnBoot)
     val autoStartOnBoot: StateFlow<Boolean> = _autoStartOnBoot.asStateFlow()
 
+    private val _playInCar = MutableStateFlow(UserSettings.playInCar)
+    val playInCar: StateFlow<Boolean> = _playInCar.asStateFlow()
+
     private val _hasDefaultServer = MutableStateFlow(UnifiedServerRepository.getDefaultServer() != null)
     val hasDefaultServer: StateFlow<Boolean> = _hasDefaultServer.asStateFlow()
 
@@ -324,6 +327,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             putExtra(EXTRA_HIGH_POWER_MODE_ENABLED, enabled)
         }
         LocalBroadcastManager.getInstance(getApplication()).sendBroadcast(intent)
+    }
+
+    fun setPlayInCar(enabled: Boolean) {
+        prefs.edit().putBoolean(UserSettings.KEY_PLAY_IN_CAR, enabled).apply()
+        _playInCar.value = enabled
     }
 
     fun setAutoStartOnBoot(enabled: Boolean) {

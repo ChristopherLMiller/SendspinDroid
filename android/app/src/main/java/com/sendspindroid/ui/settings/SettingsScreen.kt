@@ -135,6 +135,7 @@ fun SettingsScreen(
     val simulateMobileData by viewModel.simulateMobileData.collectAsStateWithLifecycle()
     val lowMemoryMode by viewModel.lowMemoryMode.collectAsStateWithLifecycle()
     val highPowerMode by viewModel.highPowerMode.collectAsStateWithLifecycle()
+    val playInCar by viewModel.playInCar.collectAsStateWithLifecycle()
     val autoStartOnBoot by viewModel.autoStartOnBoot.collectAsStateWithLifecycle()
     val hasDefaultServer by viewModel.hasDefaultServer.collectAsStateWithLifecycle()
     val defaultServerName by viewModel.defaultServerName.collectAsStateWithLifecycle()
@@ -370,6 +371,16 @@ fun SettingsScreen(
                     }
                 }
             )
+
+            // A TV does not ride in a car.
+            if (!isTv) {
+                SwitchPreference(
+                    title = stringResource(R.string.pref_play_in_car_title),
+                    summary = stringResource(R.string.pref_play_in_car_summary),
+                    checked = playInCar,
+                    onCheckedChange = { viewModel.setPlayInCar(it) }
+                )
+            }
 
             // Debug Category
             PreferenceCategory(title = stringResource(R.string.pref_category_debug))

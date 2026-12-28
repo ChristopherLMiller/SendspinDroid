@@ -3,6 +3,7 @@ package com.sendspindroid.playback
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
@@ -360,8 +361,50 @@ class PlaybackServiceStartConnectTest {
     }
 
     @Test
-    fun `opening the app in Android Auto connects, and does not play unasked`() {
+    fun `opening the app in Android Auto connects and plays`() {
         searchForServers(true)
+        val service = boundByCar()
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+        assertEquals(defaultServer.id, attempting()?.serverId)
+        firstAttempt()
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+        serverIsReady()
+
+        verify(exactly = 1) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `opening the app again in the same drive does not play over a pause`() {
+        searchForServers(true)
+        val service = boundByCar()
+        openLibrary(service, "com.google.android.projection.gearhead")
+        firstAttempt()
+        serverIsReady()
+        io.mockk.clearConstructorMockk(SendSpin::class, answers = false)
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+
+        verify(exactly = 0) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `opening the app in Android Auto does not play over another app`() {
+        searchForServers(true)
+        shadowOf(context.getSystemService(AudioManager::class.java)).setIsMusicActive(true)
+        val service = boundByCar()
+
+        openLibrary(service, "com.google.android.projection.gearhead")
+        firstAttempt()
+        serverIsReady()
+
+        verify(exactly = 0) { anyConstructed<SendSpin>().play() }
+    }
+
+    @Test
+    fun `with Play in the Car off, opening the app in Android Auto only connects`() {
+        searchForServers(true)
+        prefs.edit().putBoolean(UserSettings.KEY_PLAY_IN_CAR, false).commit()
         val service = boundByCar()
 
         openLibrary(service, "com.google.android.projection.gearhead")
