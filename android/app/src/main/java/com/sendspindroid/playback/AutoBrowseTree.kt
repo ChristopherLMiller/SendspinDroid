@@ -47,18 +47,19 @@ object AutoBrowseTree {
     const val CONTENT_STYLE_LIST = 1
     const val CONTENT_STYLE_GRID = 2
 
+    const val GROUP_CONNECTED = "Connected"
     const val GROUP_SAVED = "Your servers"
     const val GROUP_DISCOVERED = "Found nearby"
 
     /**
      * The connection as the list shows it. [server] is null for a server that
-     * connected to us, [title] while nothing is playing.
+     * connected to us. [artworkUri] is the current track's cover, or the
+     * server's own picture without one.
      */
     data class NowPlaying(
         val server: UnifiedServer?,
         val serverName: String,
-        val title: String?,
-        val artist: String?,
+        val hasTrack: Boolean,
         val artworkUri: Uri?,
     )
 
@@ -78,7 +79,7 @@ object AutoBrowseTree {
     }
 
     /**
-     * Children of the "Servers" node: what is playing now, if connected, then
+     * Children of the "Servers" node: the connected server, if any, then
      * the other saved servers (most recently connected first) and the
      * mDNS-discovered servers not already saved, each under its heading.
      * [artFor] gives a server its picture.
@@ -168,17 +169,14 @@ object AutoBrowseTree {
     fun playableServerItem(name: String, address: String, artworkUri: Uri? = null): MediaItem =
         tile("$MEDIA_ID_SERVER_PREFIX$address", name, "Tap to connect", artworkUri, GROUP_DISCOVERED)
 
-    /** The current track, or the connected server while nothing plays. */
-    fun nowPlayingItem(now: NowPlaying): MediaItem {
-        val title = now.title?.takeIf { it.isNotBlank() }
-        return tile(
-            mediaId = MEDIA_ID_NOW_PLAYING,
-            title = title ?: now.serverName,
-            subtitle = if (title != null) now.artist.orEmpty() else "Tap to play",
-            artworkUri = now.artworkUri,
-            group = "Connected to ${now.serverName}",
-        )
-    }
+    /** The connected server, under its name, with the current track's cover. */
+    fun nowPlayingItem(now: NowPlaying): MediaItem = tile(
+        mediaId = MEDIA_ID_NOW_PLAYING,
+        title = now.serverName,
+        subtitle = if (now.hasTrack) "" else "Tap to play",
+        artworkUri = now.artworkUri,
+        group = GROUP_CONNECTED,
+    )
 
     private fun tile(mediaId: String, title: String, subtitle: String, artworkUri: Uri?, group: String) =
         MediaItem.Builder()

@@ -899,6 +899,9 @@ class SendSpinPlayer : Player {
 
     // Commands the server carries out are offered only while they are in its
     // supported_commands; the rest are local and always available.
+    // COMMAND_GET_TIMELINE is left out: with it Media3 publishes the one-item
+    // timeline as a queue, and Android Auto shows a queue button for it. The
+    // server's queue is not in the protocol, so there is none to show.
     @Suppress("DEPRECATION")
     override fun getAvailableCommands(): Player.Commands {
         return Player.Commands.Builder()
@@ -920,7 +923,6 @@ class SendSpinPlayer : Player {
                 Player.COMMAND_STOP,
                 Player.COMMAND_SET_VOLUME,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
-                Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_MEDIA_ITEMS_METADATA,
                 Player.COMMAND_GET_METADATA,
                 Player.COMMAND_GET_AUDIO_ATTRIBUTES,

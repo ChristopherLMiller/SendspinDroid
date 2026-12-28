@@ -57,6 +57,14 @@ class SendSpinPlayerControllerStateTest {
     }
 
     @Test
+    fun `no timeline is offered, so no queue is published to Android Auto`() {
+        player.updateMediaItem("Song", "Artist", "Album", 200_000)
+
+        assertFalse(player.isCommandAvailable(Player.COMMAND_GET_TIMELINE))
+        assertTrue(player.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM))
+    }
+
+    @Test
     fun `offered commands follow supported_commands`() {
         val listener = mockk<Player.Listener>(relaxed = true)
         player.addListener(listener)

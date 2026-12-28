@@ -1,5 +1,6 @@
 package com.sendspindroid.playback
 
+import android.net.Uri
 import com.sendspindroid.model.LocalConnection
 import com.sendspindroid.model.ProxyConnection
 import com.sendspindroid.model.RemoteConnection
@@ -185,7 +186,8 @@ class BrowseTreeTest {
     }
 
     @Test
-    fun `the connected server is a now playing tile and is not listed again`() = runTest {
+    fun `the connected server keeps its name, shows the cover and is not listed again`() = runTest {
+        val cover = Uri.parse("content://art/cover")
         val home = localServer("home", "Home", "10.0.0.1:8927")
         val items = AutoBrowseTree.serverListChildren(
             savedServers = listOf(home, localServer("shed", "Shed", "10.0.0.2:8927")),
@@ -193,23 +195,25 @@ class BrowseTreeTest {
                 listOf(localServer("d1", "Home", "10.0.0.1:8927"), localServer("d2", "Loft", "10.0.0.3:8927"))
             ),
             discoveryWaitMs = 0L,
-            nowPlaying = AutoBrowseTree.NowPlaying(home, "Home", "Song", "Artist", null),
+            nowPlaying = AutoBrowseTree.NowPlaying(home, "Home", hasTrack = true, artworkUri = cover),
         )
 
         assertEquals(
             listOf("now_playing", "saved_server_shed", "server_10.0.0.3:8927"),
             items.map { it.mediaId },
         )
-        assertEquals("Song", items[0].mediaMetadata.title)
+        assertEquals("Home", items[0].mediaMetadata.title)
+        assertEquals("", items[0].mediaMetadata.subtitle)
+        assertEquals(cover, items[0].mediaMetadata.artworkUri)
         assertEquals(
-            listOf("Connected to Home", AutoBrowseTree.GROUP_SAVED, AutoBrowseTree.GROUP_DISCOVERED),
+            listOf(AutoBrowseTree.GROUP_CONNECTED, AutoBrowseTree.GROUP_SAVED, AutoBrowseTree.GROUP_DISCOVERED),
             items.map { it.mediaMetadata.extras?.getString(AutoBrowseTree.CONTENT_STYLE_GROUP_TITLE) },
         )
     }
 
     @Test
     fun `a connected server with nothing playing is shown by name`() {
-        val item = AutoBrowseTree.nowPlayingItem(AutoBrowseTree.NowPlaying(null, "Home", "", "", null))
+        val item = AutoBrowseTree.nowPlayingItem(AutoBrowseTree.NowPlaying(null, "Home", hasTrack = false, artworkUri = null))
 
         assertEquals("Home", item.mediaMetadata.title)
         assertEquals("Tap to play", item.mediaMetadata.subtitle)

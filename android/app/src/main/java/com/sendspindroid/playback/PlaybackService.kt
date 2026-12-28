@@ -982,15 +982,15 @@ class PlaybackService : MediaLibraryService() {
 
         sendSpinClient?.let { observeClient(it) }
 
-        // Android Auto's server list shows the connection and the track.
+        // Android Auto's server list shows the connection and the track's cover.
         serviceScope.launch {
             combine(
                 clientState,
                 coordinator.reconnectStatus.map { (it as? ReconnectStatus.Attempting)?.serverId },
-                _playbackState.map { it.title to it.artist },
+                _playbackState.map { !it.title.isNullOrBlank() },
                 nowPlayingArt,
-            ) { state, connecting, track, art ->
-                listOf(state is TransportState.Ready, connecting, track, art)
+            ) { state, connecting, hasTrack, art ->
+                listOf(state is TransportState.Ready, connecting, hasTrack, art)
             }.distinctUntilChanged().drop(1).collectLatest {
                 delay(BROWSE_REFRESH_SETTLE_MS)
                 mediaSession?.notifyChildrenChanged(MEDIA_ID_DISCOVERED, 0, null)
@@ -4068,15 +4068,14 @@ class PlaybackService : MediaLibraryService() {
         if (sendSpinClient?.isConnected != true) return null
         val server = _currentServerFlow.value
         val name = connectedServerName() ?: return null
-        val playback = _playbackState.value
+        val hasTrack = !_playbackState.value.title.isNullOrBlank()
         // Only the copy this app serves: Android Auto does not load the server's URL
         val cover = forwardingPlayer?.mediaMetadata?.artworkUri
-            ?.takeIf { it.scheme == "content" && !playback.title.isNullOrBlank() }
+            ?.takeIf { it.scheme == "content" && hasTrack }
         return AutoBrowseTree.NowPlaying(
             server = server,
             serverName = name,
-            title = playback.title,
-            artist = playback.artist,
+            hasTrack = hasTrack,
             artworkUri = cover ?: ArtworkProvider.serverTileUri(this, server?.id ?: name),
         )
     }
