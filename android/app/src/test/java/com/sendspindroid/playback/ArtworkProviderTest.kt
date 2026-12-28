@@ -16,6 +16,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPausedAsyncTask
 import java.io.FileNotFoundException
 
 /**
@@ -31,12 +32,19 @@ class ArtworkProviderTest {
 
     @Before
     fun setUp() {
+        // Robolectric's pipe is a plain file: a read that beats the provider's
+        // background write finds it empty, where a real pipe would wait. So
+        // the write runs in place, before openFile returns.
+        ShadowPausedAsyncTask.overrideExecutor { it.run() }
         Robolectric.buildContentProvider(ArtworkProvider::class.java)
             .create("${context.packageName}.artwork")
     }
 
     @After
-    fun tearDown() = ArtworkProvider.clear()
+    fun tearDown() {
+        ArtworkProvider.clear()
+        ShadowPausedAsyncTask.reset()
+    }
 
     private fun read(uri: android.net.Uri): ByteArray =
         context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
