@@ -2930,21 +2930,23 @@ class PlaybackService : MediaLibraryService() {
      * the server in its list does. Android Auto may also ask for a play
      * itself, but does not always, and a second play changes nothing.
      *
-     * Once a drive, and not over another app's music.
+     * Once a drive, and not over another app's music. False when it did not
+     * ask for a play.
      */
-    private fun playForCar() {
-        if (playedForCar || !UserSettings.playInCar) return
+    private fun playForCar(): Boolean {
+        if (playedForCar || !UserSettings.playInCar) return false
         if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) {
             playedForCar = true
-            return
+            return false
         }
         if (audioManager?.isMusicActive == true) {
             Log.i(TAG, "Opened in the car while something else plays: not playing")
-            return
+            return false
         }
         playedForCar = true
         Log.i(TAG, "Opened in the car: playing")
         sendSpinPlayer?.play()
+        return true
     }
 
     /** Send the play asked for before the server was connected, once it takes it. */
@@ -3339,8 +3341,9 @@ class PlaybackService : MediaLibraryService() {
             // Asked once, as the car opens the app, and not again when the
             // list refreshes: a disconnect made in the car stays one.
             if (browser.packageName in CAR_PACKAGES) {
-                connectToUsualServer("opened in the car")
-                playForCar()
+                // Playing connects too; asking for both would restart the
+                // attempt just begun, and wait before it.
+                if (!playForCar()) connectToUsualServer("opened in the car")
             }
 
             val rootItem = MediaItem.Builder()
