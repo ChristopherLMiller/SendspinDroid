@@ -2967,10 +2967,22 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun heardPositionMs(state: PlaybackState, nowMs: Long): Long = trackPositionMs(
+        anchorPositionMs = state.positionMs,
+        elapsedMs = nowMs - state.positionUpdatedAt,
+        playbackSpeed = state.playbackSpeed,
+        durationMs = state.durationMs,
+    )
+
     /** Records the track of [key] until cancelled, by a pause or another track. */
     private suspend fun recordWaveform(recorder: WaveformRecorder, key: String?, playing: Boolean) {
         // Not cancellable: the recorder takes one caller at a time
-        if (withContext(NonCancellable + Dispatchers.IO) { recorder.track(key) }) {
+        val started = _playbackState.value
+        val now = SystemClock.elapsedRealtime()
+        val turned = withContext(NonCancellable + Dispatchers.IO) {
+            recorder.track(key, started.durationMs, heardPositionMs(started, now), now)
+        }
+        if (turned) {
             _waveform.value = recorder.snapshot()
         }
         if (key == null || !playing) return
@@ -2981,14 +2993,8 @@ class PlaybackService : MediaLibraryService() {
                 delay(WAVEFORM_TICK_MS)
                 val level = playedAudio.levelHeard(WAVEFORM_TICK_MS)
                 if (level != null) {
-                    val state = _playbackState.value
-                    val positionMs = trackPositionMs(
-                        anchorPositionMs = state.positionMs,
-                        elapsedMs = SystemClock.elapsedRealtime() - state.positionUpdatedAt,
-                        playbackSpeed = state.playbackSpeed,
-                        durationMs = state.durationMs,
-                    )
-                    changed = recorder.heard(positionMs, state.durationMs, level) || changed
+                    val nowMs = SystemClock.elapsedRealtime()
+                    changed = recorder.heard(heardPositionMs(_playbackState.value, nowMs), level, nowMs) || changed
                 }
                 if (++ticks % WAVEFORM_PUBLISH_TICKS == 0 && changed) {
                     _waveform.value = recorder.snapshot()

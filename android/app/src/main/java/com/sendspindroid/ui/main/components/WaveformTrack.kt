@@ -34,8 +34,7 @@ internal fun rememberProgressWaveform(): ByteArray? {
 
 /**
  * A track's waveform as bars, those before [progress] (0 to 1) in full color.
- * What was not heard yet is a thin line, and the loudest part heard so far
- * takes the full height.
+ * What was not heard yet is a thin line.
  */
 @Composable
 internal fun WaveformTrack(
@@ -63,18 +62,36 @@ internal fun WaveformTrack(
     }
 }
 
+/** Height of the quietest music, apart from what is silent or not heard yet. */
+private const val QUIET_HEIGHT = 0.12f
+
 /**
- * [count] bar heights, 0 to 1, from a [WaveformRecorder] waveform: each the
- * loudest of the parts it stands for, against the loudest of all.
+ * [count] bar heights, 0 to 1, from a [WaveformRecorder] waveform.
+ *
+ * Most music is mastered to stay near one level, which drawn to scale is a
+ * row of equal bars. So the heights run between the track's own quiet and
+ * loud parts instead: the tenth of the bars below the one, and the few above
+ * the other, are what they are measured against.
  */
 internal fun waveformBars(waveform: ByteArray, count: Int): FloatArray {
     if (count <= 0 || waveform.isEmpty()) return FloatArray(0)
-    val bars = FloatArray(count) { i ->
+    val levels = List(count) { i ->
         val from = i * waveform.size / count
         val to = maxOf(from + 1, (i + 1) * waveform.size / count)
-        (from until to).maxOf { WaveformRecorder.level(waveform[it]) ?: 0f }
+        val known = (from until to).mapNotNull { WaveformRecorder.level(waveform[it]) }
+        if (known.isEmpty()) null else known.average().toFloat()
     }
-    val loudest = bars.max()
-    if (loudest > 0f) for (i in bars.indices) bars[i] /= loudest
-    return bars
+    val sorted = levels.filterNotNull().filter { it > 0f }.sorted()
+    if (sorted.isEmpty()) return FloatArray(count)
+    val loud = sorted[(sorted.size - 1) * 97 / 100]
+    // At most this near to loud, so that a steady track still looks steady
+    val quiet = minOf(sorted[(sorted.size - 1) / 10], loud * 0.7f)
+    return FloatArray(count) { i ->
+        val level = levels[i] ?: 0f
+        if (level <= quiet) {
+            QUIET_HEIGHT * level / quiet
+        } else {
+            (QUIET_HEIGHT + (1 - QUIET_HEIGHT) * (level - quiet) / (loud - quiet)).coerceAtMost(1f)
+        }
+    }
 }

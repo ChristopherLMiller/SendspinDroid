@@ -122,8 +122,8 @@ class PlayedAudio(private val heardAtUs: () -> Long?) {
     }
 
     /**
-     * The loudest chunk's RMS level, 0 to 1, in the last [lastMs] of what was
-     * heard. Null when there is no audio there.
+     * The RMS level, 0 to 1, of the last [lastMs] of what was heard. Null when
+     * there is no audio there.
      */
     fun levelHeard(lastMs: Long): Float? {
         val heard = heardAtUs() ?: return null
@@ -131,9 +131,11 @@ class PlayedAudio(private val heardAtUs: () -> Long?) {
         synchronized(this) {
             val first = chunks.floorKey(fromUs) ?: fromUs
             if (first > heard) return null
-            return chunks.subMap(first, true, heard, true).values
+            val levels = chunks.subMap(first, true, heard, true).values
                 .filter { it.endUs > fromUs }
-                .maxOfOrNull { it.level }
+                .map { it.level }
+            if (levels.isEmpty()) return null
+            return sqrt(levels.sumOf { it.toDouble() * it } / levels.size).toFloat()
         }
     }
 

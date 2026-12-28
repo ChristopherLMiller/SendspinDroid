@@ -8,11 +8,14 @@ import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
 import android.os.PowerManager
 import android.util.Base64
-import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -33,10 +36,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sendspindroid.UserSettings
+import com.sendspindroid.logging.AppLog
 import com.sendspindroid.playback.PlaybackService
 import org.json.JSONObject
 
-private const val TAG = "Milkdrop"
 private const val PAGE = "file:///android_asset/milkdrop/index.html"
 
 /** How much of the theme's background covers the picture, so that text on it stays readable. */
@@ -92,7 +95,7 @@ fun MilkdropBackground(
 private fun createWebView(context: Context, onGone: () -> Unit): MilkdropWebView? = try {
     if (WebView.getCurrentWebViewPackage() == null) null else MilkdropWebView(context, onGone)
 } catch (e: Exception) {
-    Log.w(TAG, "No WebView to draw in", e)
+    AppLog.App.w("MilkDrop: no WebView to draw in", e)
     null
 }
 
@@ -133,7 +136,7 @@ internal fun rememberBatterySaver(): Boolean {
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-private class MilkdropWebView(context: Context, private val onGone: () -> Unit) : WebView(context) {
+internal class MilkdropWebView(context: Context, private val onGone: () -> Unit) : WebView(context) {
 
     private var loaded = false
     private var destroyed = false
@@ -141,6 +144,8 @@ private class MilkdropWebView(context: Context, private val onGone: () -> Unit) 
     private var playing = false
 
     init {
+        // With the default, wrap_content, a WebView lays its page out 0 high
+        layoutParams = ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)
         setBackgroundColor(AndroidColor.TRANSPARENT)
         isFocusable = false
         isFocusableInTouchMode = false
@@ -152,6 +157,16 @@ private class MilkdropWebView(context: Context, private val onGone: () -> Unit) 
         settings.blockNetworkLoads = true
         settings.allowContentAccess = false
         addJavascriptInterface(MilkdropSamples(), "Milkdrop")
+        webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    AppLog.App.w("MilkDrop: ${message.message()}")
+                } else {
+                    AppLog.App.i("MilkDrop: ${message.message()}")
+                }
+                return true
+            }
+        }
         webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
                 loaded = true
@@ -162,7 +177,7 @@ private class MilkdropWebView(context: Context, private val onGone: () -> Unit) 
 
             // Unhandled, this ends the app, and the music with it
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                Log.w(TAG, "The WebView's process is gone (crashed: ${detail.didCrash()})")
+                AppLog.App.w("MilkDrop: the WebView's process is gone (crashed: ${detail.didCrash()})")
                 onGone()
                 return true
             }

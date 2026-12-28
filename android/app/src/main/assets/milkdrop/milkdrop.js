@@ -25,6 +25,8 @@
   var mono = new Uint8Array(SAMPLES);
 
   var visualizer = null;
+  var failed = false;
+  var wanted = '';
   var playing = false;
   var shuffle = true;
   var current = null;
@@ -39,6 +41,30 @@
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
     if (visualizer) visualizer.setRendererSize(canvas.width, canvas.height);
+    else start();
+  }
+
+  // Waits for the page to have a size: it loads before its view is laid out.
+  function start() {
+    if (failed || window.innerWidth < 2 || window.innerHeight < 2) return;
+    try {
+      // No WebGL 2 means no picture: the page stays transparent.
+      visualizer = engine.createVisualizer(null, canvas, {
+        width: canvas.width,
+        height: canvas.height,
+        meshWidth: 32,
+        meshHeight: 24,
+        pixelRatio: 1
+      });
+      if (shuffle) showRandom(performance.now(), 0);
+      else show(wanted, 0);
+      console.log('Drawing at ' + canvas.width + 'x' + canvas.height);
+      if (playing) schedule();
+    } catch (e) {
+      failed = true;
+      visualizer = null;
+      console.error('Cannot draw here: ' + e);
+    }
   }
 
   function readSamples() {
@@ -91,9 +117,10 @@
   }
 
   window.setPreset = function (name) {
-    if (!visualizer) return;
     var wasShuffle = shuffle;
+    wanted = name;
     shuffle = !presets[name];
+    if (!visualizer) return;
     if (!shuffle) {
       if (name !== current) show(name, BLEND_S);
     } else if (!wasShuffle) {
@@ -107,20 +134,6 @@
     if (playing) schedule();
   };
 
-  resize();
-  try {
-    // No WebGL 2 means no picture: the page stays transparent.
-    visualizer = engine.createVisualizer(null, canvas, {
-      width: canvas.width,
-      height: canvas.height,
-      meshWidth: 32,
-      meshHeight: 24,
-      pixelRatio: 1
-    });
-    showRandom(performance.now(), 0);
-  } catch (e) {
-    visualizer = null;
-    console.error('MilkDrop cannot be drawn here: ' + e);
-  }
   window.addEventListener('resize', resize);
+  resize();
 })();
