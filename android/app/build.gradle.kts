@@ -206,6 +206,9 @@ dependencies {
     implementation("androidx.media3:media3-session:1.9.0")
     implementation("androidx.media3:media3-common:1.9.0")
 
+    // Car App - only CarConnection, which tells when the phone enters and leaves a car
+    implementation("androidx.car.app:app:1.7.0")
+
     // Coil - Kotlin-first image loading library for album artwork
     implementation("io.coil-kt:coil:2.7.0")
     implementation("io.coil-kt:coil-compose:2.7.0")

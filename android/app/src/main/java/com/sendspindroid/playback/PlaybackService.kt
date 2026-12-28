@@ -22,9 +22,12 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.os.Process
 import android.util.Log
+import androidx.car.app.connection.CarConnection
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -478,6 +481,20 @@ class PlaybackService : MediaLibraryService() {
     private var playOnConnect = false
     private val playOnConnectTimeout = Runnable { playOnConnect = false }
 
+    // Whether this drive has had its music started, so that a pause made in
+    // the car stays one when the car opens the library again. Until the phone
+    // leaves the car. Main thread.
+    private var playedForCar = false
+    private var inCar = false
+    private var carConnectionType: LiveData<Int>? = null
+    private val carConnectionObserver = Observer<Int> { type ->
+        val nowInCar = type != CarConnection.CONNECTION_TYPE_NOT_CONNECTED
+        if (nowInCar != inCar) Log.i(TAG, if (nowInCar) "Connected to a car" else "Left the car")
+        // On leaving only: the first value can come after the library was opened.
+        if (inCar && !nowInCar) playedForCar = false
+        inCar = nowInCar
+    }
+
     // When a car or a play asked for a connection, to log how long the music
     // took and where the time went. Zero once it plays. Main thread.
     private var startAskedAtMs = 0L
@@ -812,6 +829,8 @@ class PlaybackService : MediaLibraryService() {
             bitPerfectUsbReceiver,
             IntentFilter(SettingsViewModel.ACTION_BIT_PERFECT_USB_CHANGED)
         )
+
+        carConnectionType = CarConnection(this).type.also { it.observeForever(carConnectionObserver) }
 
         // Simulated mobile data (debug) turned on or off: the live connection
         // asks for the quality of the network it now counts as on.
@@ -2905,6 +2924,29 @@ class PlaybackService : MediaLibraryService() {
         mainHandler.postDelayed(localPauseTimeout, LOCAL_PAUSE_TIMEOUT_MS)
     }
 
+    /**
+     * The car has opened the library, which it does by itself as the phone
+     * connects if this app was the last one played there: play, as choosing
+     * the server in its list does. Android Auto may also ask for a play
+     * itself, but does not always, and a second play changes nothing.
+     *
+     * Once a drive, and not over another app's music.
+     */
+    private fun playForCar() {
+        if (playedForCar || !UserSettings.playInCar) return
+        if (_playbackState.value.playbackState == PlaybackStateType.PLAYING) {
+            playedForCar = true
+            return
+        }
+        if (audioManager?.isMusicActive == true) {
+            Log.i(TAG, "Opened in the car while something else plays: not playing")
+            return
+        }
+        playedForCar = true
+        Log.i(TAG, "Opened in the car: playing")
+        sendSpinPlayer?.play()
+    }
+
     /** Send the play asked for before the server was connected, once it takes it. */
     private fun sendPlayOnConnect() {
         if (!playOnConnect) return
@@ -3223,7 +3265,9 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    // The artwork served now, for Android Auto's server list
+    // The artwork served now, for Android Auto's server list. Null while a
+    // track's artwork loads: a list drawn then is drawn again when it is in,
+    // also when it is the same cover, and so the same URI, as the last track's.
     private val nowPlayingArt = MutableStateFlow<Uri?>(null)
 
     @OptIn(UnstableApi::class)
@@ -3233,9 +3277,11 @@ class PlaybackService : MediaLibraryService() {
             return
         }
 
-        forwardingPlayer = MetadataForwardingPlayer(player) { jpeg ->
-            ArtworkProvider.publish(this, jpeg).also { nowPlayingArt.value = it }
-        }
+        forwardingPlayer = MetadataForwardingPlayer(
+            player,
+            publishArtwork = { jpeg -> ArtworkProvider.publish(this, jpeg) },
+            onArtworkServed = { nowPlayingArt.value = it },
+        )
 
         // Create PendingIntent for notification tap - opens MainActivity
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
@@ -3292,7 +3338,10 @@ class PlaybackService : MediaLibraryService() {
 
             // Asked once, as the car opens the app, and not again when the
             // list refreshes: a disconnect made in the car stays one.
-            if (browser.packageName in CAR_PACKAGES) connectToUsualServer("opened in the car")
+            if (browser.packageName in CAR_PACKAGES) {
+                connectToUsualServer("opened in the car")
+                playForCar()
+            }
 
             val rootItem = MediaItem.Builder()
                 .setMediaId(MEDIA_ID_ROOT)
@@ -4265,6 +4314,9 @@ class PlaybackService : MediaLibraryService() {
 
         // Stop debug logging (also removes callbacks, but flag is set above)
         stopDebugLogging()
+
+        carConnectionType?.removeObserver(carConnectionObserver)
+        carConnectionType = null
 
         // Unregister sync offset receiver
         LocalBroadcastManager.getInstance(this).unregisterReceiver(syncOffsetReceiver)

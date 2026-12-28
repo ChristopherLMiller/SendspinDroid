@@ -904,7 +904,10 @@ class SendSpinPlayer : Player {
         return Player.Commands.Builder()
             .addIf(
                 Player.COMMAND_PLAY_PAUSE,
-                controllerState == null || supports("play") || supports("pause")
+                // With no commands at all the server is still getting ready.
+                // Media3 drops a play that is not offered, and Android Auto
+                // asks only once: PlaybackService keeps it until it is taken.
+                controllerState?.supportedCommands.isNullOrEmpty() || supports("play") || supports("pause")
             )
             .addIf(Player.COMMAND_SEEK_TO_NEXT, supports("next"))
             .addIf(Player.COMMAND_SEEK_TO_PREVIOUS, supports("previous"))

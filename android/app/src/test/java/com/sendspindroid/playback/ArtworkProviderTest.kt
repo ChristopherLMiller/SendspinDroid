@@ -106,6 +106,25 @@ class ArtworkProviderTest {
     }
 
     @Test
+    fun `the same cover after a gap is told of again`() {
+        val served = mutableListOf<android.net.Uri?>()
+        val player = MetadataForwardingPlayer(
+            mockk<Player>(relaxed = true),
+            onArtworkServed = { served += it },
+        ) { ArtworkProvider.publish(context, it) }
+        val cover = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+
+        player.updateMetadata(title = "One", artist = "Artist", album = "Album", artwork = cover)
+        player.updateMetadata(title = "Two", artist = "Artist", album = "Album", clearArtwork = true)
+        player.updateMetadata(title = "Two", artist = "Artist", album = "Album", artwork = cover)
+
+        assertEquals(3, served.size)
+        assertEquals("content", served[0]?.scheme)
+        assertNull(served[1])
+        assertEquals(served[0], served[2])
+    }
+
+    @Test
     fun `a server keeps its tile, served beside the artwork`() {
         val uri = ArtworkProvider.serverTileUri(context, "server-a")
 

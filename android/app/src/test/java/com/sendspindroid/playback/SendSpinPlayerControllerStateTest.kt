@@ -87,6 +87,15 @@ class SendSpinPlayerControllerStateTest {
     }
 
     @Test
+    fun `play is offered while the server lists no commands yet`() {
+        player.updateControllerState(ControllerState())
+        assertEquals(listOf(Player.COMMAND_PLAY_PAUSE), offered())
+
+        player.updateControllerState(ControllerState(supportedCommands = emptyList()))
+        assertEquals(listOf(Player.COMMAND_PLAY_PAUSE), offered())
+    }
+
+    @Test
     fun `seek is offered only with a seek_max_ms and makes the item seekable`() {
         player.updateMediaItem("Title", "Artist", "Album", 200_000)
 

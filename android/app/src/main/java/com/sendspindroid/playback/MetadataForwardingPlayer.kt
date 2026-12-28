@@ -32,6 +32,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * ```
  *
  * @param player The underlying ExoPlayer instance
+ * @param onArtworkServed Told, after each metadata update, the URI
+ *   [publishArtwork] gave for the current artwork, or null while there is none.
  * @param publishArtwork Serves the artwork's JPEG bytes at a `content://` URI
  *   and returns it (see [ArtworkProvider]). That URI is the one the metadata
  *   carries while there is artwork; without it, the server's URL is.
@@ -39,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @UnstableApi
 class MetadataForwardingPlayer(
     player: Player,
+    private val onArtworkServed: ((Uri?) -> Unit)? = null,
     private val publishArtwork: ((ByteArray) -> Uri)? = null
 ) : ForwardingPlayer(player) {
 
@@ -161,6 +164,7 @@ class MetadataForwardingPlayer(
 
         // Rebuild cached metadata
         rebuildMetadata()
+        onArtworkServed?.invoke(currentArtworkContentUri)
 
         // Notify listeners that metadata changed
         // This triggers the MediaSession to update notifications
@@ -240,6 +244,7 @@ class MetadataForwardingPlayer(
         currentYear = null
         currentTrackNumber = null
         cachedMetadata = MediaMetadata.EMPTY
+        onArtworkServed?.invoke(null)
 
         listeners.forEach { listener ->
             listener.onMediaMetadataChanged(cachedMetadata)
