@@ -391,7 +391,7 @@ class PlaybackServiceStartConnectTest {
     @Test
     fun `opening the app in Android Auto does not play over another app`() {
         searchForServers(true)
-        shadowOf(context.getSystemService(AudioManager::class.java)).setMusicActive(true)
+        shadowOf(context.getSystemService(AudioManager::class.java)).setIsMusicActive(true)
         val service = boundByCar()
 
         openLibrary(service, "com.google.android.projection.gearhead")
