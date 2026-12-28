@@ -103,7 +103,13 @@ class SettingsScreenTvTest {
         val showFormat = composeTestRule.onNodeWithText("Show stream format")
         showFormat.assertIsFocused()
 
+        // One of the two progress bar segments
         showFormat.performKeyInput { pressKey(Key.DirectionDown) }
+        composeTestRule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }
+        val milkdrop = composeTestRule.onNodeWithText("MilkDrop visualizer")
+        milkdrop.assertIsFocused()
+
+        milkdrop.performKeyInput { pressKey(Key.DirectionDown) }
         composeTestRule.onNodeWithText("Manual Sync Offset").assertIsFocused()
     }
 
