@@ -97,6 +97,18 @@ class SendSpinEngine(
     var player: SyncAudioPlayer? = null
         private set
 
+    /**
+     * Told of the audio queued for playback, for the host to draw. Called on
+     * the decode worker, so it must be quick.
+     */
+    @Volatile
+    var onAudioQueued: AudioQueuedListener? = null
+
+    fun interface AudioQueuedListener {
+        /** Little-endian signed [pcm] plays from server time [timestampUs]. */
+        fun onAudioQueued(timestampUs: Long, pcm: ByteArray, sampleRate: Int, channels: Int, bitDepth: Int)
+    }
+
     /** Codec of the last stream started, for stats. */
     var codec: String = "pcm"
         private set
@@ -682,8 +694,14 @@ class SendSpinEngine(
             while (wanted() && !out.hasRoomFor(samples)) {
                 delay(FORMAT_SWITCH_POLL_MS)
             }
-            out.queueChunk(audio.timestampUs, pcm, wanted)
+            queue(out, audio.timestampUs, pcm, wanted)
         }
+    }
+
+    private fun queue(out: SyncAudioPlayer, timestampUs: Long, pcm: ByteArray, wanted: () -> Boolean) {
+        out.queueChunk(timestampUs, pcm, wanted)
+        val listener = onAudioQueued ?: return
+        if (wanted()) listener.onAudioQueued(timestampUs, pcm, out.sampleRate, out.channels, out.bitDepth)
     }
 
     /**
@@ -718,7 +736,7 @@ class SendSpinEngine(
                 val samples = (pcm.size / out.bytesPerFrame).toLong()
                 val wanted = { current(audio.timestampUs) }
                 while (wanted() && !out.hasRoomFor(samples)) delay(FORMAT_SWITCH_POLL_MS)
-                out.queueChunk(audio.timestampUs, pcm, wanted)
+                queue(out, audio.timestampUs, pcm, wanted)
             }
         }
 
@@ -822,7 +840,7 @@ class SendSpinEngine(
             val pcm = atOutputDepth(audio.pcm, depth, out)
             val samples = (pcm.size / out.bytesPerFrame).toLong()
             while (wanted() && !out.hasRoomFor(samples)) delay(FORMAT_SWITCH_POLL_MS)
-            out.queueChunk(audio.timestampUs, pcm, wanted)
+            queue(out, audio.timestampUs, pcm, wanted)
         }
     }
 

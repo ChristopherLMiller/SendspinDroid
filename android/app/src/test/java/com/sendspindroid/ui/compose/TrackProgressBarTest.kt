@@ -99,7 +99,7 @@ class TrackProgressBarTest {
     private var serverPositionUpdatedAt by mutableLongStateOf(1L)
 
     /** A paused 3:00 track, so the display shows exactly the position it holds. */
-    private fun setPausedBar(seekable: Boolean) {
+    private fun setPausedBar(seekable: Boolean, waveform: ByteArray? = null) {
         composeTestRule.setContent {
             SendSpinTheme {
                 TrackProgressBar(
@@ -109,7 +109,8 @@ class TrackProgressBarTest {
                     accentColor = null,
                     positionUpdatedAt = serverPositionUpdatedAt,
                     seekable = seekable,
-                    onSeek = { seeks += it }
+                    onSeek = { seeks += it },
+                    waveform = waveform
                 )
             }
         }
@@ -136,6 +137,36 @@ class TrackProgressBarTest {
         assertEquals(1, seeks.size)
         // Dragged right from the middle of a 3:00 track.
         assertTrue(seeks.single() in 90_001..180_000)
+    }
+
+    @Test
+    fun asAWaveform_dragAndRelease_seeksOnceOnRelease() {
+        setPausedBar(seekable = true, waveform = ByteArray(400) { it.toByte() })
+
+        bar().performTouchInput {
+            down(center)
+            moveBy(Offset(60f, 0f))
+            moveBy(Offset(60f, 0f))
+        }
+        assertTrue(seeks.isEmpty())
+
+        bar().performTouchInput { up() }
+
+        assertEquals(1, seeks.size)
+        assertTrue(seeks.single() in 90_001..180_000)
+    }
+
+    @Test
+    fun asAWaveform_notSeekable_touch_doesNotSeek() {
+        setPausedBar(seekable = false, waveform = ByteArray(400))
+
+        bar().performTouchInput {
+            down(center)
+            moveBy(Offset(60f, 0f))
+            up()
+        }
+
+        assertTrue(seeks.isEmpty())
     }
 
     @Test

@@ -114,6 +114,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _serverColors = MutableStateFlow(UserSettings.serverColors)
     val serverColors: StateFlow<Boolean> = _serverColors.asStateFlow()
 
+    private val _waveformProgress = MutableStateFlow(UserSettings.waveformProgress)
+    val waveformProgress: StateFlow<Boolean> = _waveformProgress.asStateFlow()
+
+    private val _milkdrop = MutableStateFlow(UserSettings.milkdrop)
+    val milkdrop: StateFlow<Boolean> = _milkdrop.asStateFlow()
+
+    private val _milkdropPreset = MutableStateFlow(UserSettings.milkdropPreset)
+    val milkdropPreset: StateFlow<String> = _milkdropPreset.asStateFlow()
+
     // Audio settings
     private val _syncOffset = MutableStateFlow(UserSettings.getSyncOffsetMs())
     val syncOffset: StateFlow<Int> = _syncOffset.asStateFlow()
@@ -244,6 +253,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
      * Now Playing follows the switch at once (MainActivity listens for it);
      * `client/hello` from the next connection.
      */
+    fun setWaveformProgress(enabled: Boolean) {
+        UserSettings.waveformProgress = enabled
+        _waveformProgress.value = enabled
+    }
+
+    fun setMilkdrop(enabled: Boolean) {
+        UserSettings.milkdrop = enabled
+        _milkdrop.value = enabled
+    }
+
+    fun setMilkdropPreset(name: String) {
+        UserSettings.milkdropPreset = name
+        _milkdropPreset.value = name
+    }
+
     fun setServerColors(enabled: Boolean) {
         UserSettings.serverColors = enabled
         _serverColors.value = enabled

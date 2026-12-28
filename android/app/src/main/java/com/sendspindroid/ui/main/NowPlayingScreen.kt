@@ -67,6 +67,7 @@ import com.sendspindroid.ui.adaptive.tvFocusRing
 import com.sendspindroid.ui.main.components.AlbumArtCard
 import com.sendspindroid.ui.main.components.ConnectionProgress
 import com.sendspindroid.ui.main.components.GroupAndFormatLine
+import com.sendspindroid.ui.main.components.MilkdropBackground
 import com.sendspindroid.ui.main.components.PlayModes
 import com.sendspindroid.ui.main.components.PlaybackControls
 import com.sendspindroid.ui.main.components.ReconnectingBanner
@@ -75,6 +76,7 @@ import com.sendspindroid.ui.main.components.ShuffleButton
 import com.sendspindroid.ui.main.components.TrackProgressBar
 import com.sendspindroid.ui.main.components.TvTrackProgressBar
 import com.sendspindroid.ui.main.components.VolumeSlider
+import com.sendspindroid.ui.main.components.rememberMilkdropPreset
 import com.sendspindroid.ui.preview.AllDevicePreviews
 import com.sendspindroid.ui.preview.TabletPreviews
 import com.sendspindroid.ui.theme.SendSpinTheme
@@ -193,6 +195,10 @@ fun NowPlayingScreen(
         ?.takeIf { showsAlbumArtist(formFactor, configuration.screenHeightDp) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        rememberMilkdropPreset()?.let { preset ->
+            MilkdropBackground(preset = preset, isPlaying = isPlaying)
+        }
+
         // Goes by the space this screen has, not the device's orientation: a
         // floating or split window can be any shape.
         val isLandscape = maxWidth > maxHeight

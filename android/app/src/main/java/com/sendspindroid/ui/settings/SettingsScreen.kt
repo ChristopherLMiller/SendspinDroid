@@ -11,7 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
@@ -31,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -58,6 +64,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -126,6 +133,9 @@ fun SettingsScreen(
     val layoutMode by viewModel.layoutMode.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val serverColors by viewModel.serverColors.collectAsStateWithLifecycle()
+    val waveformProgress by viewModel.waveformProgress.collectAsStateWithLifecycle()
+    val milkdrop by viewModel.milkdrop.collectAsStateWithLifecycle()
+    val milkdropPreset by viewModel.milkdropPreset.collectAsStateWithLifecycle()
     val syncOffset by viewModel.syncOffset.collectAsStateWithLifecycle()
     val wifiAudioQuality by viewModel.wifiAudioQuality.collectAsStateWithLifecycle()
     val mobileAudioQuality by viewModel.mobileAudioQuality.collectAsStateWithLifecycle()
@@ -145,6 +155,7 @@ fun SettingsScreen(
     val appVersion by viewModel.appVersion.collectAsStateWithLifecycle()
 
     var showPlayerNameDialog by remember { mutableStateOf(false) }
+    var showMilkdropPresetDialog by remember { mutableStateOf(false) }
     var showSyncOffsetDialog by remember { mutableStateOf(false) }
     var showRestartDialog by remember { mutableStateOf(false) }
 
@@ -265,6 +276,32 @@ fun SettingsScreen(
                 checked = showStreamFormat,
                 onCheckedChange = { viewModel.setShowStreamFormat(it) }
             )
+
+            SegmentedButtonPreference(
+                title = stringResource(R.string.pref_progress_style_title),
+                summary = stringResource(R.string.pref_progress_style_summary),
+                options = listOf(
+                    stringResource(R.string.pref_progress_style_bar) to false,
+                    stringResource(R.string.pref_progress_style_waveform) to true
+                ),
+                selectedOption = waveformProgress,
+                onOptionSelected = { viewModel.setWaveformProgress(it) }
+            )
+            SwitchPreference(
+                title = stringResource(R.string.pref_milkdrop_title),
+                summary = stringResource(
+                    if (lowMemoryMode) R.string.pref_milkdrop_low_memory else R.string.pref_milkdrop_summary
+                ),
+                checked = milkdrop,
+                onCheckedChange = { viewModel.setMilkdrop(it) }
+            )
+            if (milkdrop) {
+                TextPreference(
+                    title = stringResource(R.string.pref_milkdrop_preset_title),
+                    summary = milkdropPreset.ifEmpty { stringResource(R.string.pref_milkdrop_preset_shuffle) },
+                    onClick = { showMilkdropPresetDialog = true }
+                )
+            }
 
             // Audio Category
             PreferenceCategory(title = stringResource(R.string.pref_category_audio))
@@ -515,6 +552,17 @@ fun SettingsScreen(
     }
 
     // Sync Offset Dialog
+    if (showMilkdropPresetDialog) {
+        MilkdropPresetDialog(
+            current = milkdropPreset,
+            onSelect = {
+                viewModel.setMilkdropPreset(it)
+                showMilkdropPresetDialog = false
+            },
+            onDismiss = { showMilkdropPresetDialog = false }
+        )
+    }
+
     if (showSyncOffsetDialog) {
         SyncOffsetDialog(
             currentOffset = syncOffset,
@@ -982,6 +1030,53 @@ private fun PlayerNameDialog(
             }
         },
         dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        }
+    )
+}
+
+/** Every preset by name, with Shuffle ("") first. */
+@Composable
+private fun MilkdropPresetDialog(
+    current: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val presets = remember {
+        listOf("") + context.assets.open("milkdrop/presets.txt").bufferedReader().use { it.readLines() }
+    }
+    val listState = rememberLazyListState(presets.indexOf(current).coerceAtLeast(0))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.pref_milkdrop_preset_title)) },
+        text = {
+            LazyColumn(state = listState, modifier = Modifier.heightIn(max = 420.dp)) {
+                items(presets) { preset ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = preset == current,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(preset) }
+                            )
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = preset == current, onClick = null)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = preset.ifEmpty { stringResource(R.string.pref_milkdrop_preset_shuffle) },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
             }
