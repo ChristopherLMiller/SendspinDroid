@@ -1,6 +1,7 @@
 package com.sendspindroid.ui.main.components
 
 import android.os.SystemClock
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,7 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -62,7 +66,10 @@ import kotlinx.coroutines.isActive
  * Advances the position at the server's [playbackSpeed] (1000 = normal,
  * 0 = paused) from the last server position update. Hidden when duration is
  * unknown (<=0).
+ *
+ * With a [waveform] the bar is that instead, and works the same.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackProgressBar(
     positionMs: Long,
@@ -72,7 +79,8 @@ fun TrackProgressBar(
     positionUpdatedAt: Long = SystemClock.elapsedRealtime(),
     seekable: Boolean = false,
     onSeek: (Long) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    waveform: ByteArray? = rememberProgressWaveform(),
 ) {
     if (durationMs <= 0) return
     val displayPositionMs =
@@ -87,38 +95,78 @@ fun TrackProgressBar(
     val view = LocalView.current
     val stepOnArrows = rememberArrowKeySeek(seek, displayPositionMs, durationMs, onSeek)
 
+    val progress = (shownPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
+    val onDrag: (Float) -> Unit = {
+        seek.positionMs = it.toLong()
+        seek.awaitingServer = false
+    }
+    // One seek on release: each one restarts the stream for the group.
+    val onRelease: () -> Unit = {
+        seek.positionMs?.let { target ->
+            onSeek(target)
+            seek.awaitingServer = true
+        }
+    }
+    val sliderModifier = Modifier
+        .fillMaxWidth()
+        .semantics { contentDescription = barDescription }
+        .upDownMovesFocus(focusManager, view)
+        .then(stepOnArrows)
+
     Column(modifier = modifier.fillMaxWidth()) {
-        if (seekable) {
+        if (seekable && waveform != null) {
             Slider(
                 value = shownPositionMs.toFloat(),
-                onValueChange = {
-                    seek.positionMs = it.toLong()
-                    seek.awaitingServer = false
-                },
-                // One seek on release: each one restarts the stream for the group.
-                onValueChangeFinished = {
-                    seek.positionMs?.let { target ->
-                        onSeek(target)
-                        seek.awaitingServer = true
-                    }
-                },
+                onValueChange = onDrag,
+                onValueChangeFinished = onRelease,
                 valueRange = 0f..durationMs.toFloat(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { contentDescription = barDescription }
-                    .upDownMovesFocus(focusManager, view)
-                    .then(stepOnArrows),
+                modifier = sliderModifier,
+                thumb = {
+                    Spacer(
+                        Modifier
+                            .size(width = 2.dp, height = WAVEFORM_HEIGHT)
+                            .background(barColor, RoundedCornerShape(1.dp))
+                    )
+                },
+                track = {
+                    WaveformTrack(
+                        waveform = waveform,
+                        progress = { progress },
+                        color = barColor,
+                        modifier = Modifier.fillMaxWidth().height(WAVEFORM_HEIGHT)
+                    )
+                }
+            )
+        } else if (seekable) {
+            Slider(
+                value = shownPositionMs.toFloat(),
+                onValueChange = onDrag,
+                onValueChangeFinished = onRelease,
+                valueRange = 0f..durationMs.toFloat(),
+                modifier = sliderModifier,
                 colors = SliderDefaults.colors(
                     thumbColor = barColor,
                     activeTrackColor = barColor,
                     inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             )
+        } else if (waveform != null) {
+            WaveformTrack(
+                waveform = waveform,
+                progress = { progress },
+                color = barColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(WAVEFORM_HEIGHT)
+                    .progressSemantics(progress)
+                    .semantics { contentDescription = barDescription }
+            )
         } else {
             // No thumb when the server does not offer seek, so the bar never
             // looks draggable.
             LinearProgressIndicator(
-                progress = { (shownPositionMs.toFloat() / durationMs).coerceIn(0f, 1f) },
+                progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
@@ -141,6 +189,9 @@ fun TrackProgressBar(
         }
     }
 }
+
+/** Height of the bar as a waveform. */
+private val WAVEFORM_HEIGHT = 40.dp
 
 /** How long a released scrub position is shown while the server has not answered. */
 private const val SEEK_HOLD_MS = 2000L
@@ -165,6 +216,8 @@ private const val SEEK_STEP_SETTLE_MS = 800L
  * by [SEEK_STEP_MS]. The steps add up while the user keeps pressing, and
  * [onSeek] is called once when they stop. Otherwise the bar is read-only and
  * the D-pad passes over it.
+ *
+ * With a [waveform] the bar is that instead, and works the same.
  */
 @Composable
 fun TvTrackProgressBar(
@@ -175,7 +228,8 @@ fun TvTrackProgressBar(
     positionUpdatedAt: Long = SystemClock.elapsedRealtime(),
     seekable: Boolean = false,
     onSeek: (Long) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    waveform: ByteArray? = rememberProgressWaveform(),
 ) {
     if (durationMs <= 0) return
     val displayPositionMs =
@@ -201,7 +255,19 @@ fun TvTrackProgressBar(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        LinearProgressIndicator(
+        if (waveform != null) {
+            WaveformTrack(
+                waveform = waveform,
+                progress = { progress },
+                color = trackColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(WAVEFORM_HEIGHT)
+                    .then(stepOnDpad)
+                    .progressSemantics(progress)
+                    .semantics { contentDescription = barDescription }
+            )
+        } else LinearProgressIndicator(
             progress = { progress },
             modifier = Modifier
                 .fillMaxWidth()

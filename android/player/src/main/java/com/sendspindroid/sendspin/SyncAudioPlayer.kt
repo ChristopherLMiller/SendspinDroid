@@ -194,7 +194,7 @@ interface SyncAudioPlayerCallback {
 class SyncAudioPlayer(
     private val timeFilter: SendspinTimeFilter,
     val sampleRate: Int = SendSpinProtocol.AudioFormat.SAMPLE_RATE,
-    private val channels: Int = SendSpinProtocol.AudioFormat.CHANNELS,
+    val channels: Int = SendSpinProtocol.AudioFormat.CHANNELS,
     /** The bit depth the output plays at, which can be wider than the stream's. */
     val bitDepth: Int = SendSpinProtocol.AudioFormat.BIT_DEPTH,
     private val maxQueueSamples: Long = 0,  // 0 = unlimited; >0 caps queue to this many samples

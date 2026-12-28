@@ -62,3 +62,10 @@
 # ============================================================================
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# ============================================================================
+# MilkDrop visualizer (called from its page's JavaScript by name)
+# ============================================================================
+-keepclassmembers class com.sendspindroid.ui.main.components.MilkdropSamples {
+    @android.webkit.JavascriptInterface <methods>;
+}

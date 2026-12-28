@@ -124,6 +124,17 @@ the hello offers rates other than 48kHz only where it plays them bit-perfect; a 
 
 AAudio/Oboe would provide callback-precise hardware latency and lower-latency writes, and is a **possible future migration** — but is not the currently shipped path. Code and docs should describe `AudioTrack` as the present audio output.
 
+## Visualizer and Waveform
+
+Both are drawn from the audio this device plays, not from `visualizer@v1`. `SendSpinEngine.onAudioQueued`
+hands the decoded PCM to `PlayedAudio`, which keeps it by server time so that what is drawn is what is heard.
+
+- **MilkDrop** (`MilkdropBackground`): butterchurn in a WebView behind Now Playing, from `assets/milkdrop`
+  (`butterchurn` 2.6.7 and `butterchurn-presets` 2.4.7 from npm, MIT). `presets.txt` lists the preset names for
+  Settings and must match `presets.min.js`.
+- **Waveform progress bar** (`WaveformRecorder`): recorded as the track is heard, one 400-byte file a track in
+  `noBackupFilesDir/waveforms`. The protocol has no waveform of the whole track.
+
 ## Development Environment
 
 - **Platform**: Windows

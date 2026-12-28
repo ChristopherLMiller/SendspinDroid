@@ -70,6 +70,7 @@ import com.sendspindroid.model.SyncStats
 import com.sendspindroid.model.UnifiedServer
 import com.sendspindroid.model.codecName
 import com.sendspindroid.model.kiloHertz
+import com.sendspindroid.model.trackPositionMs
 import com.sendspindroid.sendspin.SendSpin
 import com.sendspindroid.sendspin.pairing.PairedServers
 import com.sendspindroid.sendspin.pairing.PairingCodeFormat
@@ -105,6 +106,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -117,6 +119,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
@@ -548,6 +551,21 @@ class PlaybackService : MediaLibraryService() {
         private val _controllerState = MutableStateFlow<ControllerState?>(null)
         val controllerState: StateFlow<ControllerState?> = _controllerState.asStateFlow()
 
+        // The server time being heard, from the running service. Null without
+        // one, or while the clock is not synchronized.
+        @Volatile
+        private var heardAtUs: (() -> Long?)? = null
+
+        /** The audio being heard, for the visualizer and the waveform. */
+        val playedAudio = PlayedAudio { heardAtUs?.invoke() }
+
+        // The current track's waveform as far as it was heard, now or before
+        private val _waveform = MutableStateFlow(ByteArray(WaveformRecorder.BINS))
+        val waveform: StateFlow<ByteArray> = _waveform.asStateFlow()
+
+        private const val WAVEFORM_TICK_MS = 100L
+        private const val WAVEFORM_PUBLISH_TICKS = 10
+
         // The format of the stream being played, or of the last one while the
         // connection lasts, for Now Playing. In-process, like the colors.
         private val _streamFormat = MutableStateFlow<StreamFormat?>(null)
@@ -829,6 +847,8 @@ class PlaybackService : MediaLibraryService() {
             bitPerfectUsbReceiver,
             IntentFilter(SettingsViewModel.ACTION_BIT_PERFECT_USB_CHANGED)
         )
+
+        observeHeardAudio()
 
         carConnectionType = CarConnection(this).type.also { it.observeForever(carConnectionObserver) }
 
@@ -2924,6 +2944,62 @@ class PlaybackService : MediaLibraryService() {
         mainHandler.postDelayed(localPauseTimeout, LOCAL_PAUSE_TIMEOUT_MS)
     }
 
+    /** Passes on the audio for the visualizer, and records the waveform while that is the progress bar. */
+    private fun observeHeardAudio() {
+        engine.onAudioQueued = SendSpinEngine.AudioQueuedListener(playedAudio::onQueued)
+        heardAtUs = {
+            engine.client?.getTimeFilter()?.takeIf { it.isReady }?.clientToServer(System.nanoTime() / 1000)
+        }
+        val recorder = WaveformRecorder(WaveformStore(File(noBackupFilesDir, "waveforms")))
+        serviceScope.launch {
+            combine(
+                UserSettings.changes(UserSettings.KEY_WAVEFORM_PROGRESS) { UserSettings.waveformProgress },
+                _playbackState.map { state ->
+                    val key = WaveformRecorder.keyOf(state.title, state.artist, state.album, state.durationMs)
+                    key to (state.playbackState == PlaybackStateType.PLAYING)
+                },
+            ) { enabled, (key, playing) -> Triple(enabled, key, playing) }
+                .distinctUntilChanged()
+                .collectLatest { (enabled, key, playing) ->
+                    playedAudio.keepLevels = enabled
+                    if (enabled) recordWaveform(recorder, key, playing)
+                }
+        }
+    }
+
+    /** Records the track of [key] until cancelled, by a pause or another track. */
+    private suspend fun recordWaveform(recorder: WaveformRecorder, key: String?, playing: Boolean) {
+        // Not cancellable: the recorder takes one caller at a time
+        if (withContext(NonCancellable + Dispatchers.IO) { recorder.track(key) }) {
+            _waveform.value = recorder.snapshot()
+        }
+        if (key == null || !playing) return
+        try {
+            var ticks = 0
+            var changed = false
+            while (true) {
+                delay(WAVEFORM_TICK_MS)
+                val level = playedAudio.levelHeard(WAVEFORM_TICK_MS)
+                if (level != null) {
+                    val state = _playbackState.value
+                    val positionMs = trackPositionMs(
+                        anchorPositionMs = state.positionMs,
+                        elapsedMs = SystemClock.elapsedRealtime() - state.positionUpdatedAt,
+                        playbackSpeed = state.playbackSpeed,
+                        durationMs = state.durationMs,
+                    )
+                    changed = recorder.heard(positionMs, state.durationMs, level) || changed
+                }
+                if (++ticks % WAVEFORM_PUBLISH_TICKS == 0 && changed) {
+                    _waveform.value = recorder.snapshot()
+                    changed = false
+                }
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { recorder.save() }
+        }
+    }
+
     /**
      * The car has opened the library, which it does by itself as the phone
      * connects if this app was the last one played there: play, as choosing
@@ -4363,6 +4439,10 @@ class PlaybackService : MediaLibraryService() {
         // then the advertisement and the listener go.
         sendSpinClient?.takeIf { it !== dialClient }?.destroy()
         connectionMode.stop()
+
+        engine.onAudioQueued = null
+        heardAtUs = null
+        playedAudio.clear()
 
         // Waits up to 500 ms for the decode worker to drain, and releases
         // the output.

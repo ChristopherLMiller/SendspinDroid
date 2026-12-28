@@ -10,9 +10,14 @@ import androidx.preference.PreferenceManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import java.util.UUID
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.sendspindroid.sendspin.crypto.ClientIdentity
 import com.sendspindroid.sendspin.crypto.AndroidPairingConfigStore
 import com.sendspindroid.sendspin.crypto.EncryptedPrefsTrustStore
@@ -75,6 +80,9 @@ object UserSettings {
     const val KEY_THEME_MODE = "theme_mode"
     const val KEY_SERVER_COLORS = "server_colors"
     const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+    const val KEY_WAVEFORM_PROGRESS = "waveform_progress"
+    const val KEY_MILKDROP = "milkdrop"
+    const val KEY_MILKDROP_PRESET = "milkdrop_preset"
     const val KEY_PLAY_IN_CAR = "play_in_car"
     const val KEY_SEARCH_FOR_SERVERS = "search_for_servers"
     const val KEY_LAST_PLAYBACK_SERVER_ID = "last_playback_server_id"
@@ -682,6 +690,34 @@ object UserSettings {
     var serverColors: Boolean
         get() = prefs?.getBoolean(KEY_SERVER_COLORS, true) ?: true
         set(value) { prefs?.edit()?.putBoolean(KEY_SERVER_COLORS, value)?.apply() }
+
+    /** Whether the progress bar is the track's waveform, drawn as it is heard. Off by default. */
+    var waveformProgress: Boolean
+        get() = prefs?.getBoolean(KEY_WAVEFORM_PROGRESS, false) ?: false
+        set(value) { prefs?.edit()?.putBoolean(KEY_WAVEFORM_PROGRESS, value)?.apply() }
+
+    /** Whether a MilkDrop visualizer plays behind Now Playing. Off by default. */
+    var milkdrop: Boolean
+        get() = prefs?.getBoolean(KEY_MILKDROP, false) ?: false
+        set(value) { prefs?.edit()?.putBoolean(KEY_MILKDROP, value)?.apply() }
+
+    /** The visualizer's preset by name, or "" to go through them at random. */
+    var milkdropPreset: String
+        get() = prefs?.getString(KEY_MILKDROP_PRESET, "") ?: ""
+        set(value) { prefs?.edit()?.putString(KEY_MILKDROP_PRESET, value)?.apply() }
+
+    /** What [read] gives for the setting [key], now and after each change of it. */
+    fun <T> changes(key: String, read: () -> T): Flow<T> = callbackFlow {
+        val prefs = prefs
+        // Held here: the preferences keep only a weak reference to it
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+            // Null when all of them were cleared
+            if (changed == key || changed == null) trySend(read())
+        }
+        prefs?.registerOnSharedPreferenceChangeListener(listener)
+        trySend(read())
+        awaitClose { prefs?.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate().distinctUntilChanged()
 
     /**
      * The audio quality on Wi-Fi, and on Ethernet and any other network that
