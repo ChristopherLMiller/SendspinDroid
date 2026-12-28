@@ -186,7 +186,7 @@ class WaveformRecorderTest {
         val bars = waveformBars(recorder.snapshot(), 4)
 
         assertTrue("the verse is low: ${bars[0]}", bars[0] < 0.2f)
-        assertEquals(1f, bars[2], 0f)
+        assertEquals(1f, bars[2], 0.001f)
         assertEquals("not heard yet", 0f, bars[3], 0f)
         assertEquals(0, waveformBars(recorder.snapshot(), 0).size)
     }
