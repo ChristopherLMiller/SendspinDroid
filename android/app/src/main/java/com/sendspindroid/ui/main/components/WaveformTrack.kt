@@ -83,7 +83,7 @@ internal fun waveformBars(waveform: ByteArray, count: Int): FloatArray {
     }
     val sorted = levels.filterNotNull().filter { it > 0f }.sorted()
     if (sorted.isEmpty()) return FloatArray(count)
-    val loud = sorted[(sorted.size - 1) * 97 / 100]
+    val loud = sorted[sorted.size - 1 - sorted.size * 3 / 100]
     // At most this near to loud, so that a steady track still looks steady
     val quiet = minOf(sorted[(sorted.size - 1) / 10], loud * 0.7f)
     return FloatArray(count) { i ->
