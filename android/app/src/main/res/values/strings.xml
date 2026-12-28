@@ -160,7 +160,7 @@
     <string name="pref_progress_style_bar">Bar</string>
     <string name="pref_progress_style_waveform">Waveform</string>
     <string name="pref_milkdrop_title">MilkDrop visualizer</string>
-    <string name="pref_milkdrop_summary">Moves with the music behind Now Playing. Uses more battery while the screen is on.</string>
+    <string name="pref_milkdrop_summary">Moves with the music behind Now Playing. Uses more battery, and is hidden during Battery Saver.</string>
     <string name="pref_milkdrop_low_memory">Not shown while Low Memory Mode is on</string>
     <string name="pref_milkdrop_preset_title">MilkDrop preset</string>
     <string name="pref_milkdrop_preset_shuffle">Shuffle, a new one every 30 seconds</string>

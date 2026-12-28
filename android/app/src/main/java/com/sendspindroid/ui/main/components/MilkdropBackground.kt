@@ -1,8 +1,12 @@
 package com.sendspindroid.ui.main.components
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
+import android.os.PowerManager
 import android.util.Base64
 import android.util.Log
 import android.view.MotionEvent
@@ -25,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sendspindroid.UserSettings
@@ -91,14 +96,40 @@ private fun createWebView(context: Context, onGone: () -> Unit): MilkdropWebView
     null
 }
 
-/** The setting, and the preset to show: null when the visualizer is off. */
+/** The preset to show, or null for no visualizer: turned off, or to save memory or battery. */
 @Composable
 internal fun rememberMilkdropPreset(): String? {
     val changes = remember { UserSettings.changes(UserSettings.KEY_MILKDROP) { UserSettings.milkdrop } }
     val presets = remember { UserSettings.changes(UserSettings.KEY_MILKDROP_PRESET) { UserSettings.milkdropPreset } }
     val enabled by changes.collectAsStateWithLifecycle(initialValue = UserSettings.milkdrop)
     val preset by presets.collectAsStateWithLifecycle(initialValue = UserSettings.milkdropPreset)
-    return if (enabled && !UserSettings.lowMemoryMode) preset else null
+    val batterySaver = rememberBatterySaver()
+    return if (enabled && !UserSettings.lowMemoryMode && !batterySaver) preset else null
+}
+
+/** Whether Android's Battery Saver is on, now and as it changes. */
+@Composable
+internal fun rememberBatterySaver(): Boolean {
+    val context = LocalContext.current
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    var on by remember { mutableStateOf(power?.isPowerSaveMode == true) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                on = power?.isPowerSaveMode == true
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        // It can have changed before the receiver was there
+        on = power?.isPowerSaveMode == true
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    return on
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
